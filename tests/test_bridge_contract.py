@@ -65,6 +65,27 @@ class BridgeContractTests(unittest.TestCase):
         _status, result = self.request('/api/tree')
         self.assertIn('folders', result['data'])
 
+    def test_native_confirmation_details_are_authorized_and_contain_no_blob_paths(self):
+        store = LibraryStore(self.root / 'data')
+        try:
+            folder = store.create_folder(1, 'Private Books')
+            source = self.root / 'title.txt'
+            source.write_text('content', encoding='utf-8')
+            item_id = store.add_local_file(source, folder)
+            item = store.get_item(item_id)
+            doc_id = item.document_id
+        finally:
+            store.close()
+        for kind, identifier in [('folders', folder), ('items', item_id), ('documents', doc_id)]:
+            url = f'/api/internal/confirmation/{kind}/{identifier}'
+            self.assertEqual(self.request(url, authorized=False)[0], 401)
+            status, response = self.request(url)
+            self.assertEqual(status, 200)
+            self.assertIn('Private Books', response['data']['folderPath'])
+            self.assertNotIn('stored_path', json.dumps(response))
+            self.assertNotIn(str(source), json.dumps(response))
+            self.assertEqual(self.request(f'/api/internal/confirmation/{kind}/999999')[0], 404)
+
     def test_get_and_post_unexpected_errors_log_tracebacks_without_leaking(self):
         for path, payload, target in [('/api/tree', None, 'folders'), ('/api/search', {'kind': 'files'}, 'search_files')]:
             # Patch request entry instead of depending on internal query implementation.

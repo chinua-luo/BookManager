@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('bookManager', {
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
   get: (pathname) => ipcRenderer.invoke('bridge:get', pathname),
   post: (pathname, payload) => ipcRenderer.invoke('bridge:post', pathname, payload),
+  sensitiveAction: (action, id) => ipcRenderer.invoke('bridge:sensitive-action', action, id),
   selectFile: () => ipcRenderer.invoke('dialog:select-file'),
   selectFolder: (title) => ipcRenderer.invoke('dialog:select-folder', title),
   onBusinessError: (callback) => ipcRenderer.on('business-error', (_event, notice) => callback(notice)),

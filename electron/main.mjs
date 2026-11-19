@@ -11,6 +11,7 @@ import { checkFrontend, startupFailure } from './startup-checks.mjs'
 import { createMainLogger } from './diagnostics.mjs'
 import { ensureInstanceIdentity } from './instance-identity.mjs'
 import { createApiBaseResolver } from './api-base.mjs'
+import { createMutationGate, createSensitiveActions, isTrustedSender } from './sensitive-actions.mjs'
 import { businessError, userError, notificationFromError, createFatalReporter } from './user-errors.mjs'
 import { normalizeFolderPageParams } from './src/pagination.js'
 
@@ -29,6 +30,7 @@ const token = randomBytes(32).toString('hex')
 let bridge = null
 let bridgeUrl = null
 let mainWindow = null
+let navigationGeneration = 0
 let quitting = false
 const reportFatal = createFatalReporter((title, msg) => dialog.showErrorBox(title, msg))
 const primaryInstance = acquireSingleInstance(app, () => mainWindow)
@@ -170,6 +172,7 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(true)
   mainWindow.webContents.on('render-process-gone', (_event, details) => { console.error('Renderer process exited:', details); if (!quitting) reportFatal('renderer', '界面异常', '界面进程意外退出，请重启软件') })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) navigationGeneration++ })
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!bridgeUrl || new URL(targetUrl).origin !== new URL(bridgeUrl).origin) event.preventDefault()
   })
@@ -277,13 +280,39 @@ ipcMain.handle('bridge:show-location', (_event, itemId, documentName) => showIte
 ipcMain.handle('clipboard:copy-file-name', (_event, name) => clipboard.writeText(path.parse(String(name || '')).name))
 ipcMain.handle('clipboard:read-text', () => clipboard.readText())
 ipcMain.handle('clipboard:write-text', (_event, text) => clipboard.writeText(String(text || '')))
+const mutationGate = createMutationGate()
+const sensitiveAction = createSensitiveActions({
+  trusted: event => isTrustedSender(event, mainWindow, bridgeUrl),
+  generation: () => navigationGeneration,
+  select: async (kind, title) => {
+    const result = await dialog.showOpenDialog(mainWindow, { title, properties: kind === 'file' ? ['openFile'] : ['openDirectory', 'createDirectory'] })
+    return result.canceled ? null : result.filePaths[0]
+  },
+  confirm: async (title, message) => {
+    const result = await dialog.showMessageBox(mainWindow, { type: 'warning', title, message, buttons: ['取消', '继续'], defaultId: 0, cancelId: 0, noLink: true })
+    return result.response === 1
+  },
+  post: postJson,
+  read: readJson
+})
+ipcMain.handle('bridge:sensitive-action', (event, action, id) => {
+  if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new TypeError('Untrusted sender')
+  const revision = navigationGeneration
+  return mutationGate.sensitive(() => {
+    if (revision !== navigationGeneration) throw new TypeError('Untrusted sender')
+    return sensitiveAction(event, action, id)
+  })
+})
+
 ipcMain.handle('bridge:get', (_event, pathname) => {
   assertAllowedBridgeRequest('GET', pathname)
   return readJson(pathname)
 })
 ipcMain.handle('bridge:post', (_event, pathname, payload) => {
   assertAllowedBridgeRequest('POST', pathname, payload || {})
-  return postJson(pathname, payload || {})
+  return mutationGate.normal(() => postJson(pathname, payload || {}), {
+    cancellation: /^\/api\/import\/folder\/cancel\/[A-Za-z0-9_-]{1,80}$/.test(pathname)
+  })
 })
 ipcMain.handle('dialog:select-file', async () => {
   const result = await dialog.showOpenDialog(mainWindow, { title: '选择要导入的文件', properties: ['openFile'] })

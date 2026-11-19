@@ -8,7 +8,7 @@ import { businessError, notificationFromError, importSummary, crawlSummary } fro
 import { submitNameForm } from './name-validation.js'
 import { createImportController, importSummaryText } from './import-controller.js'
 import { folderTargets, MAX_IMPORT_TARGETS } from './folder-targets.js'
-import { EXPORT_DIALOG_TITLE, exportDialogHint, exportDialogRows, exportSuccessMessage } from './folder-export.js'
+import { exportSuccessMessage } from './folder-export.js'
 import { createRequestSequence } from './request-sequence.js'
 import { createPaginationState, LOAD_MORE_THRESHOLD_PX, mergePage, nextPageOffset, PAGE_SIZE, paginationCountText, shouldLoadMore } from './pagination.js'
 import { normalizeProgress, PROGRESS_POLL_INTERVAL_MS, progressText, shouldStopPolling } from './import-progress.js'
@@ -613,45 +613,10 @@ async function showLocation(item = selectedItem) { if (!item) throw new Error('�
 async function createFolder(parent = selectedFolderId) { const name = await promptValue('新建文件夹', '文件夹名称'); if (!name) return; const result = await window.bookManager.post('/api/folders', { parentId: parent, name }); await refresh(result.folder.id); message('已新建文件夹。') }
 async function renameFolder(folder) { const name = await promptValue('重命名文件夹', '新的文件夹名称', folder.name); if (!name) return; await window.bookManager.post(`/api/folders/${folder.id}/rename`, { name }); await refresh(folder.id); message('文件夹已重命名。') }
 async function moveFolder(folder) { const target = await chooseFolder('选择移动目标文件夹', folder.id); if (!target) return; await window.bookManager.post(`/api/folders/${folder.id}/move`, { targetFolderId: target }); await refresh(folder.id); message('文件夹已移动。') }
-async function deleteFolder(folder) { if (!(await ask('删除文件夹', `删除“${folder.name}”及其子文件夹、镜像文件？底层 Hash 文件不会删除。`, true))) return; await window.bookManager.post(`/api/folders/${folder.id}/delete`, {}); await refresh(folder.parentId || tree[0]?.id); message('文件夹及镜像文件已删除。') }
+async function deleteFolder(folder) { const result = await window.bookManager.sensitiveAction('delete-folder', folder.id); if (!result) return; await refresh(folder.parentId || tree[0]?.id); message('文件夹及镜像文件已删除。') }
 async function exportFolder(folder) {
-  const page = await window.bookManager.folderPage(folder.id, 0, 1)
-  const folderName = page.folder?.name || folder.name
-  const stats = page.stats || {}
-  const sourcePath = folderTargets(tree, [folder.id])[0]?.path || folderName
-  const targetPath = await window.bookManager.selectFolder('选择导出位置（将在其中创建同名文件夹）')
-  if (!targetPath) return
-  const content = document.createElement('div'); content.className = 'form-stack'
-  const details = document.createElement('dl'); details.className = 'export-details'
-  details.style.cssText = 'display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:0'
-  for (const row of exportDialogRows({ folderPath: sourcePath, targetPath, folderName, itemCount: stats.itemCount, folderCount: stats.folderCount, uniqueSize: stats.uniqueSize })) {
-    const term = element('dt', '', row.label); term.style.color = '#69737b'
-    const value = element('dd', '', row.value); value.style.cssText = 'margin:0;overflow-wrap:anywhere'
-    details.append(term, value)
-  }
-  content.append(element('p', 'dialog-hint', exportDialogHint(folderName)), details)
-  let submitting = false
-  const dialog = modal(EXPORT_DIALOG_TITLE, content, { nested: true, buttons: [
-    { label: '取消', action: close => close() },
-    { label: '开始导出', primary: true, action: async close => {
-      if (submitting) return
-      submitting = true
-      const buttons = [...dialog.panel.querySelectorAll('button')]
-      buttons.forEach(button => { button.disabled = true })
-      dialog.panel.querySelector('.primary').textContent = '正在导出…'
-      try {
-        const result = await window.bookManager.post(`/api/folders/${folder.id}/export`, { targetPath })
-        close()
-        notice({ title: '导出完成', msg: exportSuccessMessage({ ...result, folderName: result.folderName || folderName }), errorType: 'export_complete', level: 'success' })
-      } catch (issue) {
-        close()
-        error(issue)
-      } finally {
-        submitting = false
-        buttons.forEach(button => { button.disabled = false })
-      }
-    } }
-  ] })
+  const result = await window.bookManager.sensitiveAction('export', folder.id)
+  if (result) notice({ title: '导出完成', msg: exportSuccessMessage({ ...result, folderName: result.folderName || folder.name }), errorType: 'export_complete', level: 'success' })
 }
 async function importFile() {
   if (!importController) { notice({ title: '书库尚未连接', msg: '请等待书库加载完成后重试。', errorType: 'library_loading' }); return }
@@ -734,9 +699,9 @@ async function importFolder() {
 async function renameItem(item = selectedItem) { if (!item) throw new Error('请先选择文件'); const details = await nameDialog('按规则重命名', item); if (!details) return; await window.bookManager.post(`/api/items/${item.id}/rename`, details); await refresh(selectedFolderId); message('已重命名；底层文件未复制或改名。') }
 async function moveItem(item) { const target = await chooseFolder('选择移动目标文件夹'); if (!target) return; await window.bookManager.post(`/api/items/${item.id}/move`, { targetFolderId: target }); await refresh(selectedFolderId); message('镜像文件已移动。') }
 async function mirrorItem(item) { const target = await chooseFolder('选择镜像目标文件夹'); if (!target) return; await window.bookManager.post(`/api/items/${item.id}/mirror`, { targetFolderId: target }); await refresh(selectedFolderId); message('镜像已创建。') }
-async function deleteItem(item) { if (!(await ask('删除文件', `删除当前文件夹中的镜像文件？\n${item.displayName}\n底层 Hash 文件不会删除。`, true))) return; await window.bookManager.post(`/api/items/${item.id}/delete`, {}); await refresh(selectedFolderId); message('已删除当前镜像文件。') }
-async function deleteUnderlying(item) { if (!(await ask('删除底层文件', `永久删除“${item.displayName}”的底层文件？所有镜像都会删除，此操作无法撤回。`, true))) return; const result = await window.bookManager.post(`/api/items/${item.id}/delete-underlying`, {}); await refresh(selectedFolderId); message(`已删除底层文件及 ${result.removedItemCount} 个镜像文件。`) }
-async function replaceDocument(item) { const path = await window.bookManager.selectFile(); if (!path || !(await ask('替换底层文件', '替换后所有镜像位置会显示新内容。'))) return; await window.bookManager.post(`/api/documents/${item.documentId}/replace`, { path }); await refresh(selectedFolderId); message('底层文档已替换。') }
+async function deleteItem(item) { const result = await window.bookManager.sensitiveAction('delete-item', item.id); if (!result) return; await refresh(selectedFolderId); message('已删除当前镜像文件。') }
+async function deleteUnderlying(item) { const result = await window.bookManager.sensitiveAction('delete-underlying', item.id); if (!result) return; await refresh(selectedFolderId); message(`已删除底层文件及 ${result.removedItemCount} 个镜像文件。`) }
+async function replaceDocument(item) { const result = await window.bookManager.sensitiveAction('replace', item.documentId); if (!result) return; await refresh(selectedFolderId); message('底层文档已替换。') }
 async function saveOpenCacheChanges() { message('正在检查打开缓存中的改动…'); const result = await window.bookManager.post('/api/open-cache/sync', {}); await refresh(selectedFolderId); message(result.saved ? `已保存 ${result.saved} 个缓存改动，所有镜像已同步更新。` : '打开缓存中没有需要保存的改动。') }
 
 function searchResults(result) {
@@ -844,7 +809,8 @@ function crawl() {
   })
   sourceInput.focus()
 }
-async function dataLocation() { const settings = await window.bookManager.get('/api/settings'); const content = document.createElement('div'); content.className = 'form-stack data-location'; const heading = document.createElement('p'); heading.className = 'dialog-hint'; heading.textContent = '当前数据位置'; const location = document.createElement('input'); location.readOnly = true; location.value = settings.dataHome; location.title = settings.dataHome; const hint = document.createElement('p'); hint.className = 'dialog-hint'; hint.textContent = '迁移目标必须是空文件夹。'; content.append(heading, location, hint); modal('数据位置', content, { buttons: [{ label: '关闭', action: close => close() }, { label: '选择新位置并迁移', primary: true, action: async close => { const path = await window.bookManager.selectFolder('选择新的数据文件夹'); if (!path || !(await ask('迁移数据', `将全部书籍数据迁移到：\n${path}`))) return; await window.bookManager.post('/api/settings/data/migrate', { path }); close(); await refresh(); notice({ title: '迁移完成', msg: '书库数据已成功迁移到目标目录', errorType: 'migration_complete', level: 'success' }) } }] }) }
+async function dataLocation() { const settings = await window.bookManager.get('/api/settings'); const content = document.createElement('div'); content.className = 'form-stack data-location'; const heading = document.createElement('p'); heading.className = 'dialog-hint'; heading.textContent = '当前数据位置'; const location = document.createElement('input'); location.readOnly = true; location.value = settings.dataHome; location.title = settings.dataHome; const hint = document.createElement('p'); hint.className = 'dialog-hint'; hint.textContent = '迁移目标必须是空文件夹。'; content.append(heading, location, hint); modal('数据位置', content, { buttons: [{ label: '关闭', action: close => close() }, { label: '选择新位置并迁移', primary: true, action: async close => { const result = await window.bookManager.sensitiveAction('migrate'); if (!result) return; close(); await refresh(); notice({ title: result.migrated === false ? '无需迁移' : '迁移完成', msg: result.migrated === false ? '目标位置与当前书库相同。' : '书库数据已成功迁移到目标目录', errorType: 'migration_complete', level: 'success' }) } }] }) }
+
 const cachePresets = {
   '平衡模式': { openDays: 7, renderDays: 30, maxGb: 4, targetGb: 3, clearOpenOnExit: false },
   '节省磁盘模式': { openDays: 0, renderDays: 7, maxGb: 1, targetGb: 0.75, clearOpenOnExit: true },

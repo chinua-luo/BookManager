@@ -22,8 +22,8 @@ test('renderer bridge paths are explicitly allowlisted', () => {
   assert.equal(allowedBridgePath('POST', '/api/import/folder/cancel/'), false)
   assert.equal(allowedBridgePath('POST', '/api/import/folder/cancel/job-1/../x'), false)
   assert.equal(allowedBridgePath('GET', '/api/import/folder/cancel/job-1'), false)
-  assert.equal(allowedBridgePath('POST', '/api/folders/12/export'), true)
-  assert.doesNotThrow(() => assertAllowedBridgeRequest('POST', '/api/folders/12/export', { targetPath: '/Users/snow/Desktop' }))
+  assert.equal(allowedBridgePath('POST', '/api/folders/12/export'), false)
+  assert.throws(() => assertAllowedBridgeRequest('POST', '/api/folders/12/export', { targetPath: '/Users/snow/Desktop' }))
   assert.equal(allowedBridgePath('POST', '/api/folders/12/export?target=/tmp'), false)
   assert.equal(allowedBridgePath('POST', '/api/folders/12/export/extra'), false)
   assert.equal(allowedBridgePath('POST', '/api/folders/12/export#top'), false)
@@ -41,11 +41,14 @@ test('main-process-only local item paths stay out of the renderer allowlist', ()
     assert.equal(allowedBridgePath('POST', path), false)
     assert.throws(() => assertAllowedBridgeRequest('GET', path), TypeError)
   }
+  assert.equal(allowedBridgePath('GET', '/api/internal/confirmation/items/9'), false)
+  assert.equal(allowedBridgePath('GET', '/api/internal/confirmation/documents/9'), false)
+  assert.equal(allowedBridgePath('GET', '/api/internal/confirmation/folders/9'), false)
   // Settings deliberately exposes dataHome to the renderer.
   assert.equal(allowedBridgePath('GET', '/api/settings'), true)
   assert.doesNotThrow(() => assertAllowedBridgeRequest('GET', '/api/settings'))
   // Export receipts deliberately expose the chosen targetPath to the renderer.
-  assert.doesNotThrow(() => assertAllowedBridgeRequest('POST', '/api/folders/12/export', { targetPath: '/tmp/export' }))
+  assert.throws(() => assertAllowedBridgeRequest('POST', '/api/folders/12/export', { targetPath: '/tmp/export' }))
 })
 
 test('oversized renderer payloads are rejected', () => {

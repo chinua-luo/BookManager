@@ -100,28 +100,9 @@ test('context menu dispatches the export action and help documents it', () => {
   assert.match(help, /文件夹可新建、重命名、移动、导出、排序、删除/)
 })
 
-test('export dialog reads stats, asks for a target and posts the documented request', () => {
+test('export delegates authorization and reports success only when completed', () => {
   const exportFolder = section(renderer, 'async function exportFolder(', 'async function importFile(')
-  assert.match(exportFolder, /window\.bookManager\.folderPage\(folder\.id, 0, 1\)/)
-  assert.match(exportFolder, /const folderName = page\.folder\?\.name \|\| folder\.name/)
-  assert.match(exportFolder, /const stats = page\.stats \|\| \{\}/)
-  assert.match(exportFolder, /window\.bookManager\.selectFolder\('选择导出位置（将在其中创建同名文件夹）'\)/)
-  assert.match(exportFolder, /if \(!targetPath\) return/)
-  assert.match(exportFolder, /modal\(EXPORT_DIALOG_TITLE, content, \{ nested: true, buttons:/)
-  assert.match(exportFolder, /window\.bookManager\.post\(`\/api\/folders\/\$\{folder\.id\}\/export`, \{ targetPath \}\)/)
-  assert.match(exportFolder, /exportDialogHint\(folderName\)/)
-  assert.match(exportFolder, /exportDialogRows\(\{ folderPath: sourcePath, targetPath, folderName, itemCount: stats\.itemCount, folderCount: stats\.folderCount, uniqueSize: stats\.uniqueSize \}\)/)
-  assert.doesNotMatch(exportFolder, /\/api\/logs\/events/)
-})
-
-test('export confirmation blocks duplicate submits and reports one outcome', () => {
-  const exportFolder = section(renderer, 'async function exportFolder(', 'async function importFile(')
-  assert.match(exportFolder, /let submitting = false/)
-  assert.match(exportFolder, /if \(submitting\) return/)
-  assert.match(exportFolder, /buttons\.forEach\(button => \{ button\.disabled = true \}\)/)
-  assert.match(exportFolder, /textContent = '正在导出…'/)
-  assert.match(exportFolder, /notice\(\{ title: '导出完成', msg: exportSuccessMessage\(\{ \.\.\.result, folderName: result\.folderName \|\| folderName \}\), errorType: 'export_complete', level: 'success' \}\)/)
-  const catches = exportFolder.match(/catch \(issue\) \{\n        close\(\)\n        error\(issue\)/g) || []
-  assert.equal(catches.length, 1, 'a failed export reports exactly one error')
-  assert.match(exportFolder, /finally \{\n        submitting = false\n        buttons\.forEach\(button => \{ button\.disabled = false \}\)/)
+  assert.match(exportFolder, /sensitiveAction\('export', folder\.id\)/)
+  assert.match(exportFolder, /if \(result\) notice/)
+  assert.doesNotMatch(exportFolder, /bookManager\.post|selectFolder/)
 })

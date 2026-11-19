@@ -71,6 +71,7 @@ CONTENT_SECURITY_POLICY = "; ".join(
 )
 
 
+CONFIRMATION_PATH_PATTERN = re.compile(r"^/api/internal/confirmation/(?P<kind>folders|items|documents)/(?P<id>\d+)$")
 DOCUMENT_PATH_PATTERN = re.compile(r"^/api/documents/(?P<document_id>\d+)/content$")
 IMPORT_STATUS_PATTERN = re.compile(r"^/api/import/requests/(?P<request_id>[A-Za-z0-9_-]{1,80})$")
 FOLDER_PATH_PATTERN = re.compile(r"^/api/folders/(?P<folder_id>\d+)/contents$")
@@ -603,6 +604,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/shortcuts":
             self._send_shortcuts()
+            return
+        confirmation_match = CONFIRMATION_PATH_PATTERN.match(parsed.path)
+        if confirmation_match:
+            self._send_confirmation(confirmation_match.group('kind'), int(confirmation_match.group('id')))
             return
         folder_match = FOLDER_PATH_PATTERN.match(parsed.path)
         if folder_match:
@@ -1167,6 +1172,31 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         try:
             item = store.get_item(item_id)
             self._send_json(HTTPStatus.OK, {"path": str(item.stored_path), "documentName": item.display_name})
+        except ValueError as exc:
+            self._send_failure(exc, HTTPStatus.NOT_FOUND)
+        finally:
+            store.close()
+
+    def _send_confirmation(self, kind: str, object_id: int) -> None:
+        """Return names and paths for native confirmation, never Blob paths."""
+        store = self.server.open_store()
+        try:
+            if kind == 'folders':
+                folder = store.get_folder(object_id)
+                stats = store.folder_stats(object_id)
+                data = {'name': folder.name, 'folderPath': store.folder_path(object_id),
+                        'folderCount': stats.folder_count, 'itemCount': stats.item_count,
+                        'uniqueSize': stats.unique_size}
+            else:
+                if kind == 'items':
+                    row = store.conn.execute('SELECT display_name, folder_id, document_id FROM items WHERE id = ?', (object_id,)).fetchone()
+                else:
+                    row = store.conn.execute('SELECT display_name, folder_id, document_id FROM items WHERE document_id = ? ORDER BY id LIMIT 1', (object_id,)).fetchone()
+                if row is None:
+                    raise ValueError('对象不存在')
+                count = store.conn.execute('SELECT count(*) FROM items WHERE document_id = ?', (row['document_id'],)).fetchone()[0]
+                data = {'name': row['display_name'], 'folderPath': store.folder_path(row['folder_id']), 'mirrorCount': count}
+            self._send_json(HTTPStatus.OK, data)
         except ValueError as exc:
             self._send_failure(exc, HTTPStatus.NOT_FOUND)
         finally:
