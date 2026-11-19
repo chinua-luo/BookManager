@@ -217,43 +217,6 @@ async function showItemLocation(itemId, fallbackDocumentName = '') {
   }
 }
 
-function showContextMenu(event, payload) {
-  const targetWindow = BrowserWindow.fromWebContents(event.sender)
-  if (!targetWindow || !payload || !Number.isInteger(payload.id)) return
-  const isFolder = payload.kind === 'folder'
-  const action = (name) => () => sendRendererAction({ name, ...payload })
-  const template = isFolder
-    ? [
-        { label: '打开文件夹', click: action('open-folder') },
-        { label: '新建子文件夹', click: action('create-folder') },
-        { label: '重命名文件夹', click: action('rename-folder') },
-        { label: '移动', click: action('move-folder') },
-        {
-          label: '排序方式',
-          submenu: [
-            { label: '标准', type: 'radio', click: action('sort-standard') },
-            { label: '序列', type: 'radio', click: action('sort-series') }
-          ]
-        },
-        { type: 'separator' },
-        { label: '删除文件夹', click: action('delete-folder') }
-      ]
-    : [
-        { label: '用系统默认方式打开', click: () => openItem(payload.id, payload.name) },
-        { label: '打开底层位置', click: () => showItemLocation(payload.id, payload.name) },
-        { label: '复制文件名', click: () => clipboard.writeText(path.parse(payload.name || '').name) },
-        { type: 'separator' },
-        { label: '删除', click: action('delete-item') },
-        { label: '删除底层文件', click: action('delete-underlying') },
-        { label: '重命名', click: action('rename-item') },
-        { label: '移动', click: action('move-item') },
-        { type: 'separator' },
-        { label: '镜像到文件夹', click: action('mirror-item') },
-        { label: '替换底层文件', click: action('replace-document') }
-      ]
-  Menu.buildFromTemplate(template).popup({ window: targetWindow })
-}
-
 function installApplicationMenu() {
   const action = (name) => () => sendRendererAction({ name })
   const template = [
@@ -330,7 +293,6 @@ ipcMain.handle('dialog:select-folder', async (_event, title = '选择文件夹')
   const result = await dialog.showOpenDialog(mainWindow, { title: String(title), properties: ['openDirectory', 'createDirectory'] })
   return result.canceled ? null : result.filePaths[0]
 })
-ipcMain.on('ui:context-menu', showContextMenu)
 
 if (primaryInstance) app.whenReady().then(async () => {
   try {

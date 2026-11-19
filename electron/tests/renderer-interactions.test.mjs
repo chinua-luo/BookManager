@@ -117,7 +117,7 @@ test('cache settings build DOM nodes instead of interpolating settings into HTML
 
 test('successful imports clear the request identifier and location success updates the status bar', () => {
   assert.match(importController, /function complete\(result\) \{ clear\(\); lastRequestId = null; return result \}/)
-  const location = section(main, 'async function showItemLocation(', 'function showContextMenu(')
+  const location = section(main, 'async function showItemLocation(', 'function installApplicationMenu(')
   assert.match(location, /return true/)
   assert.match(location, /return false/)
   assert.match(renderer, /async function showLocation\(/)
@@ -127,4 +127,10 @@ test('successful imports clear the request identifier and location success updat
 test('truncated search results are explained in the status bar', () => {
   assert.match(renderer, /result\.truncated \? `搜索完成：仅显示前/)
   assert.match(renderer, /结果过多，请细化搜索条件/)
+})
+
+test('only renderer owns the context menu and application menu remains', () => {
+  assert.doesNotMatch(main, /ui:context-menu|function showContextMenu/);
+  assert.match(main, /function installApplicationMenu\(/);
+  assert.match(renderer, /folder-export/);
 })
