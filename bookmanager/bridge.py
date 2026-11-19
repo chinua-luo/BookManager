@@ -1173,15 +1173,30 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             store.close()
 
     def _folder_tree(self, store: LibraryStore, parent_id: int | None) -> list[dict[str, Any]]:
-        return [
-            {
-                "id": folder.id,
-                "parentId": folder.parent_id,
-                "name": folder.name,
-                "children": self._folder_tree(store, folder.id),
-            }
-            for folder in store.folders(parent_id)
-        ]
+        folders = store.folder_snapshot()
+        nodes = {
+            folder.id: {"id": folder.id, "parentId": folder.parent_id,
+                        "name": folder.name, "children": []}
+            for folder in folders
+        }
+        children: dict[int | None, list[dict[str, Any]]] = {}
+        for folder in folders:
+            children.setdefault(folder.parent_id, []).append(nodes[folder.id])
+        # Only attach nodes reachable from the requested parent. Corrupt cycles
+        # and orphans must not form self-referential JSON objects.
+        roots = children.get(parent_id, [])
+        visited = {parent_id} if parent_id is not None else set()
+        stack = list(roots)
+        while stack:
+            node = stack.pop()
+            if node["id"] in visited:
+                continue
+            visited.add(node["id"])
+            descendants = [child for child in children.get(node["id"], [])
+                           if child["id"] not in visited]
+            node["children"] = descendants
+            stack.extend(descendants)
+        return roots
 
     def _folder_page_params(self, query: str) -> tuple[int, int]:
         params = urllib.parse.parse_qs(query, keep_blank_values=False)

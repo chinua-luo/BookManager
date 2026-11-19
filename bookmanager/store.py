@@ -1399,6 +1399,13 @@ class LibraryStore:
             ).fetchall()
         return [Folder(row["id"], row["parent_id"], row["name"]) for row in rows]
 
+    def folder_snapshot(self) -> list[Folder]:
+        """Read all folders in the same name order used for individual levels."""
+        rows = self.conn.execute(
+            "SELECT id, parent_id, name FROM folders ORDER BY name, id"
+        ).fetchall()
+        return [Folder(row["id"], row["parent_id"], row["name"]) for row in rows]
+
     def get_folder(self, folder_id: int) -> Folder:
         row = self.conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
         if row is None:

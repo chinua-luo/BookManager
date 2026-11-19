@@ -34,6 +34,27 @@ class StoreQueryTests(unittest.TestCase):
         self.env.stop()
         self.temporary.cleanup()
 
+    def test_folder_tree_uses_one_folder_query_and_preserves_structure(self) -> None:
+        from bookmanager.bridge import BridgeRequestHandler
+        import json
+
+        for number in range(1000):
+            self.store.create_folder(self.series, f"目录{number:04}")
+        statements = []
+        self.store.conn.set_trace_callback(statements.append)
+        try:
+            result = BridgeRequestHandler._folder_tree(None, self.store, None)
+        finally:
+            self.store.conn.set_trace_callback(None)
+        selects = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT')]
+        self.assertEqual(len(selects), 1, selects)
+        self.assertEqual(result[0]['name'], 'Library')
+        series = next(node for node in result[0]['children'] if node['id'] == self.series)
+        self.assertEqual(len(series['children']), 1001)
+        self.assertEqual(series['children'][0]['name'], 'Volume')
+        self.assertTrue(json.dumps(result, ensure_ascii=False))
+        self.assertEqual(BridgeRequestHandler._folder_tree(None, self.store, self.volume), [])
+
     def test_folder_listing_index_exists_and_is_used(self) -> None:
         row = self.store.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_items_folder_name'"
