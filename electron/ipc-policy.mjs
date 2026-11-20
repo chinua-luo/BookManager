@@ -1,4 +1,4 @@
-const GET_PATHS = new Set(['/api/tree', '/api/settings', '/api/tags', '/api/shortcuts'])
+const GET_PATHS = new Set(['/api/undo', '/api/tree', '/api/settings', '/api/tags', '/api/shortcuts'])
 const POST_PATHS = new Set([
   '/api/folders',
   '/api/import/file',

@@ -132,3 +132,7 @@ h2 { font-size: 13px; }
 .form-stack .import-folder-choice span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .import-status:empty { display: none; }
+
+#undo-button { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.shortcut-controls { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.shortcut-controls input { width: 100%; min-width: 0; }

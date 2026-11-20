@@ -83,7 +83,11 @@ FOLDER_IMPORT_PROGRESS_PATTERN = re.compile(r"^/api/import/folder/progress/(?P<j
 FOLDER_IMPORT_CANCEL_PATTERN = re.compile(r"^/api/import/folder/cancel/(?P<job_id>[A-Za-z0-9_-]{1,80})$")
 DOCUMENT_ACTION_PATH_PATTERN = re.compile(r"^/api/documents/(?P<document_id>\d+)/(?P<action>replace)$")
 
+DEFAULT_SHORTCUTS = {"undo-library": "CommandOrControl+Z"}
+
+
 POST_OPERATION_NAMES = {
+    "/api/undo": ("library.undo", "撤销书库操作"),
     "/api/folders": ("folder.create", "新建文件夹"),
     "/api/import/file": ("file.import", "导入文件"),
     "/api/import/folder": ("folder.import", "导入文件夹"),
@@ -596,6 +600,13 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             finally:
                 store.close()
             return
+        if parsed.path == "/api/undo":
+            store = self.server.open_store()
+            try:
+                self._send_json(HTTPStatus.OK, store.undo_status())
+            finally:
+                store.close()
+            return
         if parsed.path == "/api/settings":
             self._send_settings()
             return
@@ -629,6 +640,19 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def _handle_post(self, request_path: str, payload: dict[str, Any]) -> None:
+        if request_path == "/api/undo":
+            if set(payload) != {"library_id", "operation_id"} or any(
+                not isinstance(payload[key], str) or not payload[key].strip() or len(payload[key]) > 256
+                for key in ("library_id", "operation_id")
+            ):
+                raise ValueError("无效的撤销操作标识")
+            store = self.server.open_store()
+            try:
+                result = store.undo(payload["library_id"], payload["operation_id"])
+                self._send_json(HTTPStatus.OK, result)
+            finally:
+                store.close()
+            return
         cancel_match = FOLDER_IMPORT_CANCEL_PATTERN.match(request_path)
         if cancel_match:
             job_id = cancel_match.group("job_id")
@@ -1125,22 +1149,30 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
     def _send_shortcuts(self) -> None:
         store = self.server.open_store()
         try:
-            self._send_json(HTTPStatus.OK, {"shortcuts": store.shortcuts()})
+            self._send_json(HTTPStatus.OK, {"shortcuts": {**DEFAULT_SHORTCUTS, **store.shortcuts()}})
         finally:
             store.close()
 
     def _save_shortcut(self, payload: dict[str, Any]) -> None:
-        action = str(payload.get("action", ""))
-        accelerator = str(payload.get("accelerator", ""))
+        action = payload.get("action", "")
+        accelerator = payload.get("accelerator", "")
+        if not isinstance(action, str) or not isinstance(accelerator, str):
+            raise ValueError("无效的快捷键设置")
         if not action:
             raise ValueError("快捷键操作不能为空")
         store = self.server.open_store()
         try:
-            existing = store.shortcuts()
+            existing = {**DEFAULT_SHORTCUTS, **store.shortcuts()}
             if accelerator and any(key == accelerator and name != action for name, key in existing.items()):
                 raise ValueError("该快捷键已被其他功能使用")
-            store.set_shortcut(action, accelerator)
-            self._send_json(HTTPStatus.OK, {"shortcuts": store.shortcuts()})
+            # Empty bindings explicitly override defaults across restarts.
+            with store.conn:
+                store.conn.execute(
+                    "INSERT INTO shortcuts(action_id, accelerator) VALUES(?, ?) "
+                    "ON CONFLICT(action_id) DO UPDATE SET accelerator = excluded.accelerator",
+                    (action, accelerator),
+                )
+            self._send_json(HTTPStatus.OK, {"shortcuts": {**DEFAULT_SHORTCUTS, **store.shortcuts()}})
         finally:
             store.close()
 

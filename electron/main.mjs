@@ -1,3 +1,4 @@
+import { createUndoAction } from './undo-action.mjs'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } from 'electron'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -303,6 +304,13 @@ ipcMain.handle('bridge:sensitive-action', (event, action, id) => {
     return sensitiveAction(event, action, id)
   })
 })
+
+ipcMain.handle('bridge:undo', createUndoAction({
+  trusted: event => isTrustedSender(event, mainWindow, bridgeUrl),
+  generation: () => navigationGeneration,
+  gate: mutationGate,
+  post: postJson
+}))
 
 ipcMain.handle('bridge:get', (_event, pathname) => {
   assertAllowedBridgeRequest('GET', pathname)

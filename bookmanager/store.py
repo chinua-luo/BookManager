@@ -15,6 +15,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 
 from .diagnostics import record_event, record_exception, silent_background
@@ -86,7 +87,7 @@ CACHE_POLICY_NAMES = tuple(CACHE_POLICIES)
 OPEN_CACHE_MANIFEST = ".bookmanager-open.json"
 # Bump when the base schema or a data migration changes; existing libraries are
 # upgraded once instead of re-scanning every item on each request.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 SQLITE_BUSY_TIMEOUT_MS = 5000
 MIGRATION_STAGING_PREFIX = ".bookmanager-migration-"
 CLEAN_SHUTDOWN_MARKER = ".bookmanager-clean-shutdown"
@@ -373,6 +374,39 @@ def _atomic_copy_verified(source_path: Path, target_path: Path, expected_hash: s
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
+
+
+def _library_write(summary: str | None = None):
+    """Serialize reads and writes, grouping nested side effects into one undo."""
+    def decorate(method):
+        @wraps(method)
+        def wrapped(self, *args, **kwargs):
+            with self.transaction():
+                nested = getattr(self, "_undo_depth", 0)
+                self._undo_depth = nested + 1
+                try:
+                    capture = bool(summary and not nested)
+                    if capture:
+                        self._start_undo_capture()
+                    try:
+                        result = method(self, *args, **kwargs)
+                        if capture:
+                            changes = [dict(row) for row in self.conn.execute(
+                                "SELECT table_name, action, before_json, after_json FROM undo_changes ORDER BY seq"
+                            )]
+                            if changes:
+                                self.conn.execute(
+                                    "INSERT OR REPLACE INTO undo_state VALUES(1, ?, ?, ?, ?)",
+                                    (uuid.uuid4().hex, summary, json.dumps(changes), 'delta-v1'),
+                                )
+                        return result
+                    finally:
+                        if capture:
+                            self._stop_undo_capture()
+                finally:
+                    self._undo_depth = nested
+        return wrapped
+    return decorate
 
 
 @dataclass(frozen=True)
@@ -672,7 +706,7 @@ class LibraryStore:
 
     REQUIRED_TABLES = (
         "folders", "blobs", "documents", "items", "library_identity", "import_requests",
-        "shortcuts", "cache_settings", "tags", "item_tags",
+        "shortcuts", "cache_settings", "tags", "item_tags", "undo_state",
     )
 
     def _schema_complete(self) -> bool:
@@ -730,6 +764,119 @@ class LibraryStore:
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.commit()
 
+    def _apply_schema_v5(self) -> None:
+        with self.transaction():
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS undo_state (
+                id INTEGER PRIMARY KEY CHECK(id = 1), operation_id TEXT NOT NULL,
+                summary TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL
+            )""")
+            # Triggers also cover writes by other connections and bridge SQL.
+            # Equality guards preserve history for SQL updates with no effect.
+            for table in self._UNDO_TABLES + ("documents",):
+                columns = [row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")]
+                changed = " OR ".join(f'OLD."{c}" IS NOT NEW."{c}"' for c in columns)
+                for action in ("INSERT", "DELETE", "UPDATE"):
+                    condition = f" WHEN {changed}" if action == "UPDATE" else ""
+                    self.conn.execute(
+                        f"CREATE TRIGGER IF NOT EXISTS undo_invalidate_{table}_{action} "
+                        f"AFTER {action} ON {table}{condition} BEGIN DELETE FROM undo_state; END"
+                    )
+            self.conn.execute("""CREATE TRIGGER IF NOT EXISTS undo_invalidate_blob_delete
+                BEFORE DELETE ON blobs BEGIN DELETE FROM undo_state; END""")
+            self.conn.execute("""CREATE TRIGGER IF NOT EXISTS undo_invalidate_blob_update
+                AFTER UPDATE ON blobs WHEN OLD.sha256 IS NOT NEW.sha256
+                OR OLD.stored_path IS NOT NEW.stored_path OR OLD.size IS NOT NEW.size
+                BEGIN DELETE FROM undo_state; END""")
+
+    def _apply_schema_v6(self) -> None:
+        # Discard the experimental full-library snapshot format; it must never
+        # be interpreted as an operation delta.
+        self._apply_schema_v5()
+        with self.transaction():
+            self.conn.execute("DELETE FROM undo_state WHERE after_json != 'delta-v1'")
+
+    _UNDO_TABLES = ("folders", "items", "tags", "item_tags")
+    _UNDO_KEYS = {"folders": ("id",), "items": ("id",), "tags": ("id",),
+                  "item_tags": ("item_id", "tag_id")}
+
+    def _start_undo_capture(self) -> None:
+        self.conn.execute("CREATE TEMP TABLE undo_changes (seq INTEGER PRIMARY KEY, table_name TEXT, action TEXT, before_json TEXT, after_json TEXT)")
+        for table in self._UNDO_TABLES:
+            columns = [row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")]
+            def payload(prefix):
+                args = ", ".join(f"'{column}', {prefix}.\"{column}\"" for column in columns)
+                return f"json_object({args})"
+            changed = " OR ".join(f'OLD."{c}" IS NOT NEW."{c}"' for c in columns)
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                old = "NULL" if action == "INSERT" else payload("OLD")
+                new = "NULL" if action == "DELETE" else payload("NEW")
+                when = f" WHEN {changed}" if action == "UPDATE" else ""
+                self.conn.execute(
+                    f"CREATE TEMP TRIGGER undo_capture_{table}_{action} AFTER {action} ON main.{table}{when} "
+                    f"BEGIN INSERT INTO undo_changes(table_name, action, before_json, after_json) "
+                    f"VALUES ('{table}', '{action}', {old}, {new}); END"
+                )
+
+    def _stop_undo_capture(self) -> None:
+        for table in self._UNDO_TABLES:
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                self.conn.execute(f"DROP TRIGGER IF EXISTS temp.undo_capture_{table}_{action}")
+        self.conn.execute("DROP TABLE IF EXISTS temp.undo_changes")
+
+    def undo_status(self) -> dict:
+        row = self.conn.execute("""SELECT library_id, operation_id, summary
+            FROM library_identity LEFT JOIN undo_state ON undo_state.id = 1
+            WHERE library_identity.id = 1""").fetchone()
+        return dict(row)
+
+    def undo(self, library_id: str, operation_id: str) -> dict:
+        """Consume exactly the operation observed by the caller, or change nothing."""
+        with self.transaction():
+            status = self.undo_status()
+            if (not operation_id or status["library_id"] != library_id
+                    or status["operation_id"] != operation_id):
+                raise ValueError("撤销记录已失效，请刷新后重试")
+            row = self.conn.execute("SELECT before_json, after_json FROM undo_state WHERE id = 1").fetchone()
+            if row[1] != 'delta-v1':
+                raise ValueError("撤销记录格式无效")
+            changes = json.loads(row[0])
+            for change in reversed(changes):
+                table, action = change['table_name'], change['action']
+                if table not in self._UNDO_KEYS or action not in ('INSERT', 'UPDATE', 'DELETE'):
+                    raise ValueError("撤销记录格式无效")
+                before = json.loads(change['before_json']) if change['before_json'] else None
+                after = json.loads(change['after_json']) if change['after_json'] else None
+                record = after if after is not None else before
+                keys = self._UNDO_KEYS[table]
+                where = ' AND '.join(f'"{key}" = ?' for key in keys)
+                values = tuple(record[key] for key in keys)
+                current = self.conn.execute(f'SELECT * FROM {table} WHERE {where}', values).fetchone()
+                if (dict(current) if current else None) != after:
+                    raise ValueError("资料库已改变，无法撤销")
+                if action == 'DELETE':
+                    if table == 'items':
+                        blob = self.document_blob(before['document_id'])
+                        if blob is None or not blob.stored_path.is_file():
+                            raise ValueError("撤销所需的底层文件不存在")
+                    columns = ','.join(f'"{column}"' for column in before)
+                    placeholders = ','.join('?' for _ in before)
+                    self.conn.execute(f'INSERT INTO {table} ({columns}) VALUES ({placeholders})', tuple(before.values()))
+                elif action == 'INSERT':
+                    checks = {'folders': ('SELECT 1 FROM folders WHERE parent_id = ? UNION ALL SELECT 1 FROM items WHERE folder_id = ? LIMIT 1', (record['id'], record['id']))} if table == 'folders' else {}
+                    if checks and self.conn.execute(*checks['folders']).fetchone():
+                        raise ValueError("文件夹不为空，无法撤销")
+                    if table == 'items' and self.conn.execute('SELECT 1 FROM item_tags WHERE item_id = ? LIMIT 1', (record['id'],)).fetchone():
+                        raise ValueError("条目标签已改变，无法撤销")
+                    if table == 'tags' and self.conn.execute('SELECT 1 FROM item_tags WHERE tag_id = ? LIMIT 1', (record['id'],)).fetchone():
+                        raise ValueError("标签已被使用，无法撤销")
+                    self.conn.execute(f'DELETE FROM {table} WHERE {where}', values)
+                else:
+                    columns = list(before)
+                    assignments = ','.join(f'"{column}" = ?' for column in columns)
+                    self.conn.execute(f'UPDATE {table} SET {assignments} WHERE {where}', tuple(before[c] for c in columns) + values)
+            self.conn.execute("DELETE FROM undo_state")
+        return self.undo_status()
+
     @silent_background('cache.stale_temporary_cleanup_failed')
     def _cleanup_stale_temporary_files(self) -> None:
         cutoff = time.time() - 24 * 60 * 60
@@ -750,7 +897,7 @@ class LibraryStore:
         return {str(row["action_id"]): str(row["accelerator"]) for row in rows}
 
     def set_shortcut(self, action_id: str, accelerator: str) -> None:
-        with self.conn:
+        with self.transaction():
             if accelerator:
                 self.conn.execute(
                     "INSERT INTO shortcuts(action_id, accelerator) VALUES(?, ?) "
@@ -836,7 +983,7 @@ class LibraryStore:
             raise ValueError("缓存天数和容量不能小于零")
         if settings.max_bytes and settings.target_bytes > settings.max_bytes:
             raise ValueError("回收目标容量不能大于缓存上限")
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 """
                 INSERT INTO cache_settings(
@@ -1334,7 +1481,7 @@ class LibraryStore:
                 updates.append((serialized, row["id"]))
         if not updates:
             return
-        with self.conn:
+        with self.transaction():
             self.conn.executemany(
                 "UPDATE items SET name_data = ? WHERE id = ?",
                 updates,
@@ -1387,7 +1534,7 @@ class LibraryStore:
                 continue
             updates.append((str(self.blob_dir / relative_path), row["sha256"]))
         if updates:
-            with self.conn:
+            with self.transaction():
                 self.conn.executemany("UPDATE blobs SET stored_path = ? WHERE sha256 = ?", updates)
 
     def folders(self, parent_id: Optional[int]) -> list[Folder]:
@@ -1561,6 +1708,7 @@ class LibraryStore:
             stats=self.folder_stats(folder.id),
         )
 
+    @_library_write('创建文件夹')
     def create_folder(self, parent_id: int, name: str) -> int:
         name = safe_name(name, "New Folder")
         now = utc_now()
@@ -1571,15 +1719,17 @@ class LibraryStore:
             )
         return int(cursor.lastrowid)
 
+    @_library_write('重命名文件夹')
     def rename_folder(self, folder_id: int, new_name: str) -> None:
         folder = self.get_folder(folder_id)
         name = safe_name(new_name, "Folder")
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE folders SET name = ? WHERE id = ?",
                 (self._unique_folder_name(folder.parent_id, name, exclude_folder_id=folder_id), folder_id),
             )
 
+    @_library_write('移动文件夹')
     def move_folder(self, folder_id: int, new_parent_id: int) -> None:
         folder = self.get_folder(folder_id)
         self.get_folder(new_parent_id)
@@ -1590,17 +1740,18 @@ class LibraryStore:
         if folder.parent_id == new_parent_id:
             return
         name = self._unique_folder_name(new_parent_id, folder.name, exclude_folder_id=folder_id)
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE folders SET parent_id = ?, name = ? WHERE id = ?",
                 (new_parent_id, name, folder_id),
             )
 
+    @_library_write()
     def delete_folder(self, folder_id: int) -> None:
         folder = self.get_folder(folder_id)
         if folder.parent_id is None:
             raise ValueError("根文件夹不能删除")
-        with self.conn:
+        with self.transaction():
             self.conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
 
     def _unique_folder_name(
@@ -1960,6 +2111,7 @@ class LibraryStore:
         ).fetchone()
         return None if row is None else int(row["id"])
 
+    @_library_write()
     def mirror_item(
         self,
         item_id: int,
@@ -2020,6 +2172,7 @@ class LibraryStore:
             return article_item_id
         return self.mirror_item(item.id, articles_folder_id)
 
+    @_library_write('编辑条目')
     def rename_item(
         self,
         item_id: int,
@@ -2029,7 +2182,12 @@ class LibraryStore:
     ) -> None:
         item = self.get_item(item_id)
         parts = self._coerce_name_parts(name_parts, item.display_name)
-        with self.conn:
+        if tags is not None:
+            tags = normalize_tag_names(tags)
+        if (parts == item.name_parts and (note is None or _normalize_note(note) == item.note)
+                and (tags is None or {tag.casefold() for tag in tags} == {tag.casefold() for tag in item.tags})):
+            return
+        with self.transaction():
             name, parts = self._item_name_parts(parts)
             self.conn.execute(
                 """
@@ -2050,9 +2208,10 @@ class LibraryStore:
                 self._replace_item_tags(item_id, tags)
         self._ensure_article_mirror(item_id)
 
+    @_library_write('删除条目')
     def delete_item(self, item_id: int) -> None:
         self.get_item(item_id)
-        with self.conn:
+        with self.transaction():
             self.conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
 
     def delete_underlying_file(self, item_id: int) -> int:
@@ -2062,36 +2221,35 @@ class LibraryStore:
         failed database transaction can restore it; the temporary file is only
         removed after the database commit succeeded.
         """
-        item = self.get_item(item_id)
-        document_rows = self.conn.execute(
-            "SELECT id FROM documents WHERE current_hash = ?",
-            (item.sha256,),
-        ).fetchall()
-        document_ids = [int(row["id"]) for row in document_rows]
-        if not document_ids:
-            raise ValueError("未找到要删除的底层文档")
-
-        placeholders = ",".join("?" for _ in document_ids)
-        item_count = int(
-            self.conn.execute(
-                f"SELECT COUNT(*) FROM items WHERE document_id IN ({placeholders})",
-                tuple(document_ids),
-            ).fetchone()[0]
-        )
-
-        original_path = item.stored_path
-        temporary_path = original_path.with_name(f".bookmanager-tmp-{uuid.uuid4().hex}")
+        if self.conn.in_transaction:
+            raise ValueError("底层文件删除不能嵌套在事务中")
         renamed = False
+        original_path = temporary_path = None
         try:
-            original_path.rename(temporary_path)
-            renamed = True
-        except FileNotFoundError:
-            record_event('store.blob_already_missing', data_home=self.home)
-        except OSError as exc:
-            raise ValueError(f"无法删除底层文件：{exc}") from exc
-
-        try:
-            with self.conn:
+            # Acquire the write lock before resolving document identities. The
+            # filesystem rename stays reversible until this transaction commits.
+            with self.transaction():
+                item = self.get_item(item_id)
+                document_rows = self.conn.execute(
+                    "SELECT id FROM documents WHERE current_hash = ?", (item.sha256,),
+                ).fetchall()
+                document_ids = [int(row["id"]) for row in document_rows]
+                if not document_ids:
+                    raise ValueError("未找到要删除的底层文档")
+                placeholders = ",".join("?" for _ in document_ids)
+                item_count = int(self.conn.execute(
+                    f"SELECT COUNT(*) FROM items WHERE document_id IN ({placeholders})",
+                    tuple(document_ids),
+                ).fetchone()[0])
+                original_path = item.stored_path
+                temporary_path = original_path.with_name(f".bookmanager-tmp-{uuid.uuid4().hex}")
+                try:
+                    original_path.rename(temporary_path)
+                    renamed = True
+                except FileNotFoundError:
+                    record_event('store.blob_already_missing', data_home=self.home)
+                except OSError as exc:
+                    raise ValueError(f"无法删除底层文件：{exc}") from exc
                 self.conn.execute(
                     f"DELETE FROM items WHERE document_id IN ({placeholders})",
                     tuple(document_ids),
@@ -2119,10 +2277,14 @@ class LibraryStore:
                 record_exception('store.blob_unlink_failed', exc, data_home=self.home)
         return item_count
 
+    @_library_write('移动条目')
     def move_item(self, item_id: int, target_folder_id: int) -> None:
         item = self.get_item(item_id)
+        self.get_folder(target_folder_id)
+        if item.folder_id == target_folder_id:
+            return
         name, parts = self._item_name_parts(item.name_parts)
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 """
                 UPDATE items
