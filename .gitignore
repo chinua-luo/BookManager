@@ -7,8 +7,10 @@ __pycache__/
 .venv/
 venv/
 
-# Local agent instructions
+# Local agent instructions and runtime state
 /AGENTS.md
+/.dsh/
+/.agent-teams/
 
 # User library data and legacy database
 BookManagerData/
