@@ -1,4 +1,4 @@
-"""Partial 1A v1 confirm parsing; not a confirm operation or authorization.
+"""Partial 1A v1 request parsing; not an operation or authorization.
 
 The caller must supply the trusted manifest's single-file classification and
 safe default display name. This helper does not establish their trust, check
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from .importing import ImportProblem, target_ids
+from .importing import ImportProblem, target_ids, validate_request_id
 from .naming import (NamingValidationError, StructuredFileName,
                      build_structured_file_name, normalize_structured_file_name)
 from .store import normalize_tag_names
@@ -26,7 +26,7 @@ _NAME_FIELDS = frozenset({'seriesAbbr', 'number', 'mainTitle', 'subtitle', 'edit
 
 
 class ConfirmArgumentError(ValueError):
-    """Invalid confirm syntax or parameter value, without raw user input."""
+    """Invalid request syntax or parameter value, without raw user input."""
 
     def __init__(self) -> None:
         super().__init__('INVALID_ARGUMENT')
@@ -44,6 +44,68 @@ class ParsedConfirm:
     note: str | None
 
 
+_COMMON = frozenset({'contractVersion', 'libraryId'})
+_OPERATIONS = {
+    'scan': (frozenset({'candidateId'}), frozenset()),
+    'list': (frozenset({'batchId', 'manifestVersion'}), frozenset({'limit', 'cursor'})),
+    'execute': (frozenset({'batchId', 'manifestVersion', 'itemId', 'requestId'}), frozenset()),
+    'status': (frozenset({'batchId'}), frozenset({'itemId', 'requestId'})),
+    'cancel': (frozenset({'batchId'}), frozenset()),
+    'recover': (frozenset({'batchId'}), frozenset()),
+    'continue': (frozenset({'batchId', 'candidateId'}), frozenset()),
+}
+
+
+def _parse_fields(body: bytes, required: frozenset[str], allowed: frozenset[str]) -> dict:
+    """Parse the common wire shape; do not infer authority from an ID."""
+    if not isinstance(body, bytes) or len(body) > _MAX_REQUEST_BYTES:
+        raise ConfirmArgumentError()
+    try:
+        payload = json.loads(body.decode('utf-8'))
+    except (UnicodeError, ValueError, RecursionError):
+        raise ConfirmArgumentError() from None
+    if (not isinstance(payload, dict) or not required <= payload.keys()
+            or payload.keys() - allowed):
+        raise ConfirmArgumentError()
+    if type(payload['contractVersion']) is not int or payload['contractVersion'] != 1:
+        raise ConfirmArgumentError()
+    for field in ('libraryId', 'batchId', 'candidateId', 'itemId'):
+        if field in payload and (not isinstance(payload[field], str) or not _ID.fullmatch(payload[field])):
+            raise ConfirmArgumentError()
+    if 'manifestVersion' in payload:
+        version = payload['manifestVersion']
+        if type(version) is not int or not 1 <= version <= _MAX_SAFE_INTEGER:
+            raise ConfirmArgumentError()
+    if 'requestId' in payload:
+        try:
+            validate_request_id(payload['requestId'])
+        except ImportProblem:
+            raise ConfirmArgumentError() from None
+    return payload
+
+
+def parse_operation(operation: str, body: bytes) -> dict:
+    """Parse an internal 1A operation; this does not authorize or execute it.
+
+    Cursor values are opaque: the caller must verify issuance and binding to
+    the current batch and manifest version, including an empty/invalid token.
+    """
+    if not isinstance(operation, str) or operation not in _OPERATIONS:
+        raise ConfirmArgumentError()
+    required, optional = _OPERATIONS[operation]
+    payload = _parse_fields(body, _COMMON | required, _COMMON | required | optional)
+    if operation == 'list':
+        limit = payload.get('limit', 50)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ConfirmArgumentError()
+        if 'cursor' in payload and not isinstance(payload['cursor'], str):
+            raise ConfirmArgumentError()
+        payload['limit'] = limit
+    elif operation == 'status' and 'requestId' in payload and 'itemId' not in payload:
+        raise ConfirmArgumentError()
+    return payload
+
+
 def parse_confirm(body: bytes, *, single_file: bool, default_name: str = '') -> ParsedConfirm:
     """Parse 1A v1 confirm syntax using caller-supplied trusted manifest facts.
 
@@ -51,25 +113,11 @@ def parse_confirm(body: bytes, *, single_file: bool, default_name: str = '') -> 
     used exactly as in the legacy name-parts fallback. Other cases cannot use
     multi-target or name/note overrides. This is not a security boundary.
     """
-    if (not isinstance(body, bytes) or len(body) > _MAX_REQUEST_BYTES
-            or type(single_file) is not bool or not isinstance(default_name, str)
+    if (type(single_file) is not bool or not isinstance(default_name, str)
             or (single_file and not default_name)):
         raise ConfirmArgumentError()
-    try:
-        payload = json.loads(body.decode('utf-8'))
-    except (UnicodeError, ValueError, RecursionError):
-        raise ConfirmArgumentError() from None
-    if (not isinstance(payload, dict) or not _REQUIRED <= payload.keys()
-            or payload.keys() - _ALLOWED):
-        raise ConfirmArgumentError()
-    if type(payload['contractVersion']) is not int or payload['contractVersion'] != 1:
-        raise ConfirmArgumentError()
-    for field in ('libraryId', 'batchId'):
-        if not isinstance(payload[field], str) or not _ID.fullmatch(payload[field]):
-            raise ConfirmArgumentError()
+    payload = _parse_fields(body, _REQUIRED, _ALLOWED)
     version = payload['manifestVersion']
-    if type(version) is not int or not 1 <= version <= _MAX_SAFE_INTEGER:
-        raise ConfirmArgumentError()
     has_one = 'targetFolderId' in payload
     has_many = 'targetFolderIds' in payload
     if has_one == has_many or (has_many and not single_file):
