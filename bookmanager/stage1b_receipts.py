@@ -64,7 +64,7 @@ def observe_receipt(store: LibraryStore, *, library_id: str, batch_id: str,
         # The join prevents receipt lookup when the trusted library does not
         # match; identity and receipt are nevertheless read in one snapshot.
         row = store.conn.execute(
-            '''SELECT i.library_id, r.request_id, r.fingerprint, r.state, r.result_json
+            '''SELECT i.library_id, r.request_id, r.fingerprint, r.state, r.result_json, r.content_hash
                FROM library_identity AS i
                LEFT JOIN import_requests AS r
                  ON i.library_id = ? AND r.request_id = ?
@@ -88,7 +88,11 @@ def observe_receipt(store: LibraryStore, *, library_id: str, batch_id: str,
         elif state == 'failed':
             valid = isinstance(payload.get('errorType'), str) and isinstance(payload.get('message'), str)
         elif state == 'success':
-            valid = _valid_success(payload.get('result'), request_id)
+            # Legacy sha256_file/prepare_blob use hexdigest(): this is only
+            # structural validation, not verification of blob existence or bytes.
+            content_hash = row['content_hash']
+            valid = (isinstance(content_hash, str) and bool(_FINGERPRINT.fullmatch(content_hash))
+                     and _valid_success(payload.get('result'), request_id))
         else:
             return 'unavailable'
         return state if valid else 'unavailable'

@@ -53,6 +53,35 @@ class ReceiptObservationTests(unittest.TestCase):
         self.assertNotIn(str(self.source), result)
         self.assertNotIn(args['fingerprint'], result)
 
+    def test_success_hash_missing_or_malformed_is_unavailable(self):
+        self.run_import()
+        args = self.args()
+        actual = self.store.conn.execute(
+            'SELECT content_hash FROM import_requests WHERE request_id=?', (args['request_id'],)
+        ).fetchone()[0]
+        self.assertRegex(actual, r'^[0-9a-f]{64}$')
+        self.assertEqual(observe_receipt(self.store, **args), 'success')
+        for value in ('', 'a' * 63, 'a' * 65, 'G' * 64, 'A' * 64, 'a' * 63 + '\n', b'a' * 64):
+            with self.subTest(value=value):
+                # Corrupt only the isolated, genuine receipt, never the real library.
+                self.store.conn.execute('UPDATE import_requests SET content_hash=? WHERE request_id=?',
+                                        (value, args['request_id']))
+                before = list(self.store.conn.iterdump())
+                statements = []
+                self.store.conn.set_trace_callback(statements.append)
+                try:
+                    with mock.patch.object(Path, 'open', side_effect=AssertionError('source read')), \
+                         mock.patch.object(Path, 'stat', side_effect=AssertionError('source stat')):
+                        observed = observe_receipt(self.store, **args)
+                finally:
+                    self.store.conn.set_trace_callback(None)
+                self.assertEqual(observed, 'unavailable')
+                self.assertEqual(len(statements), 1)
+                self.assertIn('r.content_hash', statements[0])
+                self.assertEqual(list(self.store.conn.iterdump()), before)
+                self.assertNotIn(actual, observed)
+                self.assertNotIn(str(self.source), observed)
+
     def test_missing_wrong_identity_fingerprint_and_binding(self):
         self.run_import()
         args = self.args()
