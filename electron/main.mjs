@@ -9,6 +9,7 @@ import { readDoubleClickDelayMs } from './double-click.mjs'
 import { createDocumentProtocolHandler, DOCUMENT_SCHEME, documentUrl } from './document-protocol.mjs'
 import { assertAllowedBridgeRequest } from './ipc-policy.mjs'
 import { acquireSingleInstance } from './single-instance.mjs'
+import { configureAcceptanceProfile } from './acceptance-profile.mjs'
 import { checkFrontend, startupFailure } from './startup-checks.mjs'
 import { createMainLogger } from './diagnostics.mjs'
 import { ensureInstanceIdentity } from './instance-identity.mjs'
@@ -26,6 +27,7 @@ protocol.registerSchemesAsPrivileged([
 
 const electronDir = path.dirname(fileURLToPath(import.meta.url))
 const projectDir = process.env.BOOKMANAGER_PROJECT_DIR || path.resolve(electronDir, '..')
+configureAcceptanceProfile(app, process.env, path.resolve(electronDir, '..'))
 const staticDir = path.join(projectDir, 'electron', 'dist')
 const appIcon = path.join(projectDir, 'book.png')
 const token = randomBytes(32).toString('hex')
