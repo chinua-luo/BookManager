@@ -317,8 +317,9 @@ for (const [channel, operation] of [
     }
     if (operation === 'execute') return mutationGate.normal(run).catch(error => {
       const code = error?.code
-      if (code === 'library_changed' || code === 'target_missing') return { state: 'blocked' }
-      if (code === 'import_cancelled') return { state: 'skipped' }
+      if (code === 'library_changed' || code === 'target_missing') return { state: 'blocked', reason: code }
+      // A posted directory may already have had side effects.
+      if (code === 'import_cancelled') return { state: 'partial' }
       if (!code || code === 'import_unknown') return { state: 'unknown' }
       return { state: 'failed' }
     })

@@ -1,5 +1,6 @@
 import { viewerLoader } from './viewer-loader.js'
 import { createBatchImportView } from './batch-import-view.js'
+import { createDropFileController } from './drop-file-controller.js'
 import { createDjvuPreview, isDjvuExtension } from './djvu-preview.js'
 import { bindFileActivation } from './file-activation.js'
 import { createPreviewCoordinator } from './preview-coordinator.js'
@@ -643,24 +644,7 @@ async function importDropped(drop) {
   if (items.length === 1 && items[0].kind === 'file') {
     if (ignored.length) await ask('忽略的来源', '有来源无法识别或没有可用路径，已忽略。文件夹路径不可用时，请使用“选择文件夹导入”。')
     const item = items[0]
-    const controller = {
-      libraryId: currentLibrary, pending: null, lastRequestId: '',
-      async run(payload) {
-        let result
-        if (this.pending) result = await window.bookManager.dropStatus(drop.batchId, item.itemId)
-        else {
-          this.pending = { payload }
-          result = await window.bookManager.dropExecute(drop.batchId, item.itemId, {
-            libraryId: currentLibrary, folderIds: payload.folderIds, tags: payload.tags,
-            nameParts: payload.nameParts, note: payload.note
-          })
-        }
-        if (result.state === 'unknown' || result.state === 'blocked') throw businessError({ error_type: 'outcome_unknown', msg: '导入结果尚未确认，请确认原结果或检查书库。', level: 'warning' })
-        this.pending = null
-        if (result.state !== 'success' && result.state !== 'existing') throw businessError({ error_type: 'import_failed', msg: '未能导入，请检查来源及目标。', level: 'error' })
-        return result
-      }
-    }
+    const controller = createDropFileController(window.bookManager, currentLibrary, drop.batchId, item.itemId)
     try {
       const completed = await nameDialog('导入文件', null, item.displayName, { importMode: true, controller, initialFolderIds: [targetId], dropItem: { batchId: drop.batchId, itemId: item.itemId } })
       if (completed?.importResult) { await refresh(targetId); message(importSummaryText(completed.importResult)) }

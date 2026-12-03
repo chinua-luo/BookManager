@@ -40,3 +40,23 @@ test('folder partial is preserved and never routes to file import', async () => 
   assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]})).state,'partial')
   assert.equal(route,'/api/import/folder');assert.equal(body.path,'/private/dir')
 })
+
+test('posted directory cancellation is partial; unstarted work is skipped', async () => {
+  let cancelImport, started
+  const gate=new Promise(resolve=>{started=resolve})
+  const api=createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>tree,
+    post:async p=>{ if(p.includes('/cancel/')) {cancelImport();return {cancelRequested:true}};return new Promise((resolve,reject)=>{cancelImport=()=>reject(Object.assign(new Error('cancelled'),{code:'import_cancelled'}));started()}) }})
+  const batch=await api.register([{path:'/tmp/first',kind:'file'},{path:'/tmp/second',kind:'file'}])
+  const input={libraryId:'lib',folderIds:[1],tags:[]}
+  const running=api.execute(batch.batchId,batch.items[0].itemId,input)
+  await gate;await api.cancel(batch.batchId)
+  assert.equal((await running).state,'partial')
+  assert.equal((await api.execute(batch.batchId,batch.items[1].itemId,input)).state,'skipped')
+})
+test('target rejection after posting permits a corrected target',async()=>{
+  let calls=0
+  const api=createDropImports({stat:async()=>info,read:async()=>tree,post:async()=>{if(++calls===1)throw Object.assign(new Error('missing'),{code:'target_missing'});return {stats:{created:1},entries:[]}}})
+  const batch=await api.register([{path:'/tmp/file',kind:'file'}]),input={libraryId:'lib',folderIds:[1],tags:[],nameParts:{}}
+  await assert.rejects(api.execute(batch.batchId,batch.items[0].itemId,input))
+  assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,input)).state,'success')
+})

@@ -106,3 +106,8 @@ test('display names and ignored reasons never echo path or raw exception', () =>
   const h = setup(data); assert.doesNotMatch(h.root.allText(), /Users|private|secret/); assert.match(h.root.allText(), /选择文件或选择文件夹/)
   assert.match(h.root.allText(), /项目 1：未执行/)
 })
+
+test('completed partial warns about possible side effects outside the folder', () => {
+  const h=setup(); submit(h); h.view.setItem('a','partial'); h.view.setItem('b','skipped'); h.view.finish()
+  assert.match(h.root.allText(), /可能仍有残留或其他位置的变动/)
+})

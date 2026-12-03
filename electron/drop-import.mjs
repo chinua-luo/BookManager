@@ -67,8 +67,15 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
         if (input.folderIds.length !== 1) throw new Error('文件夹只支持一个目标。')
         batch.running.posted = true
         item.started = true
-        const result = await post('/api/import/folder', { path: item.path, folderId: input.folderIds[0], libraryId: input.libraryId, tags: input.tags, jobId: requestId })
-        return { state: result.errors?.length ? 'partial' : 'success' }
+        try {
+          const result = await post('/api/import/folder', { path: item.path, folderId: input.folderIds[0], libraryId: input.libraryId, tags: input.tags, jobId: requestId })
+          return { state: result.errors?.length ? 'partial' : 'success' }
+        } catch (error) {
+          // Existing directory cancellation attempts cleanup, but tree-external
+          // effects and interrupted cleanup may remain. Never claim skipped.
+          if (error?.code === 'import_cancelled') return { state: 'partial' }
+          throw error
+        }
       }
       const nameParts = input.nameParts || (await candidate(batchId, itemId)).nameParts
       if (batch.cancelled) return { state: 'skipped' }
@@ -78,7 +85,8 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
       try {
         result = await post('/api/import/file', { path: item.path, folderIds: input.folderIds, libraryId: input.libraryId, tags: input.tags, nameParts, note: input.note || '', requestId })
       } catch (error) {
-        if (['invalid_targets', 'target_missing', 'invalid_request_id', 'invalid_name', 'file_unavailable', 'source_changed', 'library_busy', 'disk_full', 'permission_denied', 'unsupported_format', 'import_interrupted', 'library_changed'].includes(error.code)) throw error
+        if (['target_missing', 'library_changed'].includes(error.code)) { item.started = false; item.requestId = null; throw error }
+        if (['invalid_targets', 'invalid_request_id', 'invalid_name', 'file_unavailable', 'source_changed', 'library_busy', 'disk_full', 'permission_denied', 'unsupported_format', 'import_interrupted'].includes(error.code)) throw error
         try {
           const receipt = await read(`/api/import/requests/${requestId}`)
           if (receipt.state === 'success') result = receipt.result

@@ -65,7 +65,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     confirm.disabled = submitted || finished || blocked || !entries.length || !target
     select.disabled = submitted || finished; tags.disabled = submitted || finished
     if (blocked) notice.textContent = '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
-    else if (finished) notice.textContent = '导入已结束。已成功的项目会保留；部分完成的文件夹请检查结果。'
+    else if (finished) notice.textContent = '导入已结束。已成功的项目会保留；部分完成或取消的文件夹可能仍有残留或其他位置的变动，请检查书库。'
     else if (cancelRequested) notice.textContent = '正在取消；已成功的项目会保留。'
     else if (cancelFailed) notice.textContent = '取消请求未能完成，可再次尝试；已成功的项目会保留。'
     else if (submitted) notice.textContent = '逐项导入中；失败或已有项目不会阻止后续项目。'
