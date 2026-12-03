@@ -1,6 +1,6 @@
 # 本机隔离拖入验收（合成数据）
 
-本说明仅供开发/人工验收，不等于阶段 0、来源身份、真实 IPC 或恢复安全签收。脚本会在系统临时目录创建新项目副本、空书库和独立 Electron profile；不读取、复制或迁移真实书库。桌面启动与 Finder 操作需要用户在 macOS 会话手工执行，自动化测试并不能替代。
+本说明仅供开发/人工验收，不等于阶段 0、来源身份、真实 IPC 或恢复安全签收。脚本会在系统临时目录创建新项目副本、空书库和独立 Electron profile；不读取、复制或迁移真实书库。本会话未执行真实 GUI 或 Finder 验收；桌面启动与 Finder 操作需要用户在 macOS 会话手工执行，自动化测试并不能替代。
 
 ## 1. 新建隔离环境
 
@@ -16,7 +16,7 @@ T="$(mktemp -d "${TMPROOT%/}/bookmanager-accept.XXXXXXXX")"
 T="$(cd "$T" && pwd -P)"
 mkdir "$T/project" "$T/library" "$T/profile" "$T/samples" "$T/samples/folder"
 git -C "$ROOT" archive HEAD | tar -x -C "$T/project"
-ln -s "$ROOT/electron/node_modules" "$T/project/electron/node_modules"
+python3 "$T/project/tools/copy-acceptance-deps.py" "$ROOT/electron/node_modules" "$T/project/electron/node_modules"
 printf 'synthetic A\n' > "$T/samples/a.txt"
 printf 'synthetic B\n' > "$T/samples/folder/b.txt"
 printf 'synthetic C\n' > "$T/samples/c.txt"
@@ -25,7 +25,7 @@ printf '项目: %s\n书库: %s\nprofile: %s\n' "$T/project" "$T/library" "$T/pro
 ls -la "$T/library" "$T/profile" "$T/samples"
 ```
 
-核对项目、库、profile 为上方不同路径，库及 profile 初始为空、路径不位于真实书库中。不要将真实文件放入 samples。不要关闭当前终端：后续命令使用同一 `T`。依赖目录是只读使用的原项目依赖链接；项目代码和配置位于临时副本。不要在此副本执行依赖安装或修改依赖。
+核对项目、库、profile 为上方不同路径，库及 profile 初始为空、路径不位于真实书库中。不要将真实文件放入 samples。不要关闭当前终端：后续命令使用同一 `T`。依赖为独立复制的文件树，不与原依赖硬链接；复制脚本拒绝副本中解析到副本外的符号链接。若复制失败，不要构建该副本或绕过检查。项目代码和配置位于临时副本。不要在此副本执行依赖安装。
 
 ## 2. 构建及启动
 
@@ -38,7 +38,7 @@ BOOKMANAGER_ACCEPTANCE_USER_DATA="$T/profile" \
 ./node_modules/.bin/electron .
 ```
 
-若构建/启动失败则停止并报告错误，不关闭 Electron 沙箱或修改真实应用配置来绕过。显式验收开关要求三个绝对、已存在且互不重叠的目录；运行项目必须与指定项目一致，错误会在单实例锁前拒绝。正常启动不设置该开关，原行为不变。运行时禁止使用“选择新位置并迁移”，它会修改项目级配置。
+若构建/启动失败则停止并报告错误，不关闭 Electron 沙箱或修改真实应用配置来绕过。显式验收开关要求三个绝对、已存在且互不重叠的目录；运行项目必须与指定项目一致，错误会在单实例锁前拒绝。路径不重叠检查不能证明这些目录不是实际书库：必须使用上面的全新 mktemp 目录并人工核对，不能将现有库作为任一路径。正常启动不设置该开关，原行为不变。运行时禁止使用“选择新位置并迁移”，它会修改项目级配置。
 
 启动后先通过“设置 → 数据位置”仅查看路径是否等于 `$T/library`；不一致立即退出，不导入。另用 Finder 或第二个终端检查 `$T/profile/.instance-id` 和 `$T/profile/diagnostics` 已在指定 profile 下创建；库文件应在 `$T/library` 下。路径不符立即退出并保留证据，不继续验收。注意此界面检查发生在启动之后，不能代替对代码和实际路径隔离的预先验证。
 
@@ -48,4 +48,4 @@ Finder 打开 `$T/samples`；依次拖入单个文件、文件夹以及文件和
 
 ## 4. 退出及清理
 
-退出测试应用，确认对应 Electron 与后端均已停止。保留或删除之前，先在同一终端手工核对 `printf '%s\n' "$T"` 与第一步输出完全一致，并检查目录仅含本次合成项目、库、profile 和样本；若不确定则保留，不删除。确认后可在 Finder 中将该**确切**临时目录移至废纸篓；不要删除原仓库的 node_modules（副本内仅为链接）。没有成功执行实机测试时不得宣称实机通过。
+退出测试应用，确认对应 Electron 与后端均已停止。保留或删除之前，先在同一终端手工核对 `printf '%s\n' "$T"` 与第一步输出完全一致，并检查目录仅含本次合成项目、库、profile 和样本；若不确定则保留，不删除。确认后可在 Finder 中将该**确切**临时目录移至废纸篓；不要删除原仓库的 node_modules（副本是独立复制）。没有成功执行实机测试时不得宣称实机通过。
