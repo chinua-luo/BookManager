@@ -7,6 +7,7 @@ const failures = {
   data_permission: ['权限不足', '数据目录无写入权限，请检查文件夹权限'],
   disk_full: ['磁盘空间不足', '剩余空间不足，无法完成本次操作'],
   data_corrupt: ['数据目录损坏', '书库数据库完整性检查失败，请恢复有效备份后重试'],
+  schema_too_new: ['书库版本过新', '此书库需要较新版本的 BookManager，请使用兼容的较新版本打开；请勿使用旧版修改书库'],
   data_unavailable: ['数据目录不可用', '无法访问书库数据目录，请检查目录位置和存储设备'],
   frontend_missing: ['界面文件缺失', '界面构建文件缺失或损坏，请重新构建或安装软件'],
   python_missing: ['依赖缺失', '未能启动 Python，请检查 Python 是否安装及启动路径配置'],

@@ -88,6 +88,20 @@ OPEN_CACHE_MANIFEST = ".bookmanager-open.json"
 # Bump when the base schema or a data migration changes; existing libraries are
 # upgraded once instead of re-scanning every item on each request.
 SCHEMA_VERSION = 6
+
+
+class UnsupportedSchemaVersion(RuntimeError):
+    """This binary cannot safely open a library from a newer schema."""
+    error_type = "schema_too_new"
+
+
+def _reject_newer_schema(conn: sqlite3.Connection) -> int:
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version > SCHEMA_VERSION:
+        raise UnsupportedSchemaVersion("书库由较新版本创建，请使用兼容的较新版本打开。")
+    return version
+
+
 SQLITE_BUSY_TIMEOUT_MS = 5000
 MIGRATION_STAGING_PREFIX = ".bookmanager-migration-"
 CLEAN_SHUTDOWN_MARKER = ".bookmanager-clean-shutdown"
@@ -304,6 +318,7 @@ def managed_blob_path(blob_dir: Path, stored_path: str | Path, blob_hash: str) -
 def _rewrite_blob_paths_in_database(db_path: Path, old_blob_dir: Path, new_blob_dir: Path) -> None:
     conn = sqlite3.connect(str(db_path))
     try:
+        _reject_newer_schema(conn)
         rows = conn.execute("SELECT sha256, stored_path FROM blobs").fetchall()
         updates: list[tuple[str, str]] = []
         for sha256, stored_path in rows:
@@ -719,12 +734,11 @@ class LibraryStore:
 
     def _ensure_schema(self) -> None:
         """Run the base migration once per library, then only newer schema steps."""
-        version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
+        # Check before rebuilding missing tables or running any migration.
+        version = _reject_newer_schema(self.conn)
         if version == 0 or not self._schema_complete():
             self._init_schema()
             version = 1
-        if version > SCHEMA_VERSION:
-            return
         while version < SCHEMA_VERSION:
             version += 1
             migration = getattr(self, f"_apply_schema_v{version}", None)
