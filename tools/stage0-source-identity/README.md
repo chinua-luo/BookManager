@@ -1,0 +1,20 @@
+# 阶段 0：普通文件与目录首次打开实验
+
+仅用于隔离研究，不是产品功能、来源授权、IPC 安全验证或阶段 0 签收。每次在本机临时目录新建专用 `source`，不打开 BookManager 或真实书库；严禁拖入其他对象。样本和复制的 Electron 运行时不会自动删除。需要 macOS arm64、项目自带 Electron 运行时、clang 和 `/usr/local/include/node/node_api.h`。窗口使用 `sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`；不得为运行此实验关闭沙箱。
+
+在正常 macOS 桌面终端、项目根目录分别运行，每轮使用新样本：
+
+```bash
+bash tools/stage0-source-identity/run.sh file
+bash tools/stage0-source-identity/run.sh directory
+```
+
+每次等待 `ready`，在 Finder 前往所示 `sample` 的父目录，将其中该轮专用 `source` 拖入窗口；等待结果并退出，再做下一轮。`ready` 包含专用临时路径，分享日志前脱敏。两次都须运行；未出现 `ready`、无输出、drop 被拒绝或应用退出均如实记录，不判通过。
+
+实验在 NSView 回调中从 pasteboard 通过 `readObjectsForClasses` 取得 NSURL，要求它是 file reference 且解析到此轮样本。随后由可信主进程同步把原样本改名并在原位置建立替代对象，最后直接从所接收的引用首次打开句柄。不跟随末组件链接，不按路径回退；引用不可用时安全停止。原路径比较仅限样本隔离，解析可能触发系统行为，不能作为产品防伪。实验样本目录只由本进程新建、仅由当前用户使用，样本检查和替换之间并非抗恶意本地并发的安全事务。
+
+输出按单调时钟记录 `reference-received-before-injection`、`injection-completed-before-reference-open`、`native-result` 及 `identity-comparison`：`pasteboard_file_url_type` 仅指类型列表含 file URL，不证明其原始字节或建立时机；`received_is_reference` 指 AppKit 返回的 URL 是 file reference。`opened_matches_oracle` 和 `opened_matches_replacement` 比较打开对象与测试参照、替代对象，`worker_marker` 和 `worker_matches_opened` 验证子进程继承该 fd；fd 按进程接口继承，不通过 JSON 发送。`original` 与 `replacement` 均是无敏感信息的专用标记。任何阶段失败记录实际 status，不推断原因或安全通过。
+
+持有原 fd 仅为实验对照，不是系统授予生产应用的来源能力；pasteboard 或 Finder 可能在回调之前建立或延迟生成引用，首次读取/解析也可能改变时序。此实验只覆盖**获得引用之后、首次打开之前**的替换，不证明拖动开始时身份、所有文件系统、目录树内容一致性、生产窗口/IPC、授权、过期、恢复或实际产品安全。窗口外先拖动再替换等更早时序请参照 [阶段 0 计划](../../docs/stage0-source-identity-plan.md)；不支持或不可证明的来源仍须拒绝，不可路径降级。
+
+自动自检：`node --test tools/stage0-source-identity/test.cjs`。测试覆盖两种样本的隔离替换、参照 fd 的工作进程继承、无效种类/变更样本/已存在目标拒绝和扩展编译，不涉及真实 Finder、实际授权或 GUI。
