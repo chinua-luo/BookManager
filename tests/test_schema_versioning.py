@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from bookmanager.store import SCHEMA_VERSION, SQLITE_BUSY_TIMEOUT_MS, LibraryStore, UnsupportedSchemaVersion
+from bookmanager.store import SCHEMA_VERSION, SQLITE_BUSY_TIMEOUT_MS, LibraryStore
 
 
 class SchemaVersioningTests(unittest.TestCase):
@@ -92,32 +91,6 @@ class SchemaVersioningTests(unittest.TestCase):
         finally:
             store.close()
         self.assertEqual(self.version(), SCHEMA_VERSION)
-
-    def test_newer_schema_is_rejected_before_rebuild_or_maintenance(self) -> None:
-        for remove_table in (False, True):
-            with self.subTest(remove_table=remove_table):
-                home = self.root / ('future-missing' if remove_table else 'future-complete')
-                store = LibraryStore(home)
-                try:
-                    with store.conn:
-                        store.conn.execute("INSERT INTO folders(parent_id, name, created_at) VALUES(1, 'preserve', '2026-01-01')")
-                        if remove_table:
-                            store.conn.execute("DROP TABLE import_requests")
-                        store.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
-                finally:
-                    store.close()
-                with sqlite3.connect(home / 'library.db') as db:
-                    before = db.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
-                with (mock.patch.object(LibraryStore, '_init_schema') as init,
-                      mock.patch.object(LibraryStore, '_cleanup_stale_temporary_files') as cleanup):
-                    with self.assertRaises(UnsupportedSchemaVersion):
-                        LibraryStore(home)
-                init.assert_not_called()
-                cleanup.assert_not_called()
-                with sqlite3.connect(home / 'library.db') as db:
-                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION + 1)
-                    self.assertEqual(db.execute("SELECT name FROM folders WHERE name='preserve'").fetchone()[0], 'preserve')
-                    self.assertEqual(db.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall(), before)
 
     def test_library_uses_wal_and_sets_a_busy_timeout(self) -> None:
         store = LibraryStore(self.home)

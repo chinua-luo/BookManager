@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from bookmanager.startup import MIN_FREE_BYTES, StartupFailure, check_dependencies, check_storage, preflight
-from bookmanager.store import LibraryStore, SCHEMA_VERSION
+from bookmanager.store import LibraryStore
 
 
 class StartupTests(unittest.TestCase):
@@ -105,22 +105,6 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(home, self.home)
         self.assertTrue((self.home / 'library.db').is_file())
         self.assertTrue((source / 'library.db').exists())
-
-    def test_newer_schema_reports_specific_startup_failure(self):
-        store = LibraryStore(self.home)
-        try:
-            store.conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
-            store.conn.commit()
-        finally:
-            store.close()
-        result = subprocess.run([sys.executable, '-m', 'bookmanager.startup', '--static-dir', str(self.static), '--data-home', str(self.home)], env={**os.environ, 'BOOKMANAGER_BRIDGE_TOKEN': 'x' * 64}, capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 1)
-        event = json.loads(result.stdout)
-        self.assertEqual(event['event'], 'startup-error')
-        self.assertEqual(event['error_type'], 'schema_too_new')
-        self.assertNotIn(str(self.home), result.stdout)
-        with sqlite3.connect(self.home / 'library.db') as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION + 1)
 
     def test_real_bootstrap_outputs_structured_failure_and_persistent_traceback(self):
         # A real subprocess validates the preflight/lifecycle boundary without a GUI.

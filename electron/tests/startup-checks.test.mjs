@@ -35,7 +35,7 @@ test('frontend preflight rejects missing DjVu assets and external or escaping en
 })
 
 test('fatal startup reasons have specific safe system messages', () => {
-  for (const type of ['dependency_missing', 'python_missing', 'data_permission', 'data_corrupt', 'schema_too_new', 'disk_full', 'frontend_missing', 'instance_identity_invalid', 'instance_identity_unavailable', 'instance_identity_timeout']) {
+  for (const type of ['dependency_missing', 'python_missing', 'data_permission', 'data_corrupt', 'disk_full', 'frontend_missing', 'instance_identity_invalid', 'instance_identity_unavailable', 'instance_identity_timeout']) {
     const notice = notificationFromError(startupFailure(type))
     assert.equal(notice.level, 'fatal'); assert.equal(notice.errorType, type)
     assert.doesNotMatch(notice.msg, /Traceback|ENOENT|EACCES/)

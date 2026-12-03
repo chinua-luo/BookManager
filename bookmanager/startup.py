@@ -149,8 +149,7 @@ def main() -> None:
         pass
     except Exception as exc:
         log_path = record_exception('startup.failed', exc)
-        error_type = exc.error_type if isinstance(exc, StartupFailure) else ('schema_too_new' if getattr(exc, 'error_type', None) == 'schema_too_new' else 'startup_failed')
-        print(json.dumps({'event': 'startup-error', 'error_type': error_type, 'log_path': str(log_path) if log_path else None}), flush=True)
+        print(json.dumps({'event': 'startup-error', 'error_type': exc.error_type if isinstance(exc, StartupFailure) else 'startup_failed', 'log_path': str(log_path) if log_path else None}), flush=True)
         raise SystemExit(1) from None
     finally:
         if server is not None:

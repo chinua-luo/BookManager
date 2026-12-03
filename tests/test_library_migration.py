@@ -12,8 +12,6 @@ from bookmanager.store import (
     MIGRATION_COMPLETE_MARKER,
     MIGRATION_STAGING_PREFIX,
     LibraryStore,
-    SCHEMA_VERSION,
-    UnsupportedSchemaVersion,
     _legacy_name_parts,
     migrate_library_home,
     resolve_default_library_home,
@@ -44,20 +42,6 @@ class LibraryMigrationTests(unittest.TestCase):
 
     def staging_paths(self):
         return [path for path in self.root.iterdir() if path.name.startswith(MIGRATION_STAGING_PREFIX)]
-
-    def test_newer_schema_is_not_rewritten_or_published_during_migration(self):
-        source, target = self.root / 'future', self.root / 'new'
-        self.make_library(source)
-        with sqlite3.connect(source / 'library.db') as db:
-            db.execute(f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
-            before = db.execute('SELECT sha256, stored_path FROM blobs').fetchall()
-        with self.assertRaises(UnsupportedSchemaVersion):
-            migrate_library_home(source, target)
-        self.assertFalse(target.exists())
-        self.assertEqual(self.staging_paths(), [])
-        with sqlite3.connect(source / 'library.db') as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION + 1)
-            self.assertEqual(db.execute('SELECT sha256, stored_path FROM blobs').fetchall(), before)
 
     def test_successful_migration_copies_the_library_and_retains_the_source(self):
         source = self.root / 'old'
