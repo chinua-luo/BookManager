@@ -1,0 +1,108 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createBatchImportView } from '../src/batch-import-view.js'
+
+class Node {
+  constructor(tag, doc) { this.tag = tag; this.ownerDocument = doc; this.children = []; this.listeners = {}; this.value = ''; this.textContent = ''; this.disabled = false; this.attributes = {} }
+  append(...nodes) { for (const node of nodes) { this.children.push(node); if (this.tag === 'select' && (node.selected || !this.value)) this.value = node.value } }
+  replaceChildren(...nodes) { this.children = nodes }
+  setAttribute(k, v) { this.attributes[k] = v }
+  addEventListener(k, fn) { this.listeners[k] = fn }
+  find(tag) { return this.tag === tag ? this : this.children.map(node => node.find(tag)).find(Boolean) }
+  all(tag) { return [...(this.tag === tag ? [this] : []), ...this.children.flatMap(node => node.all(tag))] }
+  allText() { return [this.textContent, ...this.children.map(node => node.allText())].join(' ') }
+}
+const document = { createElement: tag => new Node(tag, document) }
+const source = () => ({ folders: [{ id: 1, name: '书库', children: [{ id: 2, name: '目标' }] }], targetId: 2, items: [{ itemId: 'a', displayName: '文件.pdf', kind: 'file' }, { itemId: 'b', displayName: '目录', kind: 'directory' }], ignored: [{ reason: 'unsupported' }] })
+function setup(value = source()) {
+  const root = document.createElement('div'), confirmed = [], cancelled = []
+  const view = createBatchImportView(root, value, { onConfirm: data => confirmed.push(data), onCancel: () => cancelled.push(true) })
+  const form = root.find('form'), buttons = root.all('button')
+  return { root, view, confirmed, cancelled, form, confirm: buttons[0], cancel: buttons[1], select: root.find('select'), tags: root.find('input') }
+}
+function submit(h) { h.form.listeners.submit({ preventDefault() {} }) }
+
+test('one confirmation freezes common target and labels', () => {
+  const h = setup(); h.select.value = '1'; h.tags.value = '历史, 小说'; submit(h); submit(h)
+  assert.deepEqual(h.confirmed, [{ targetId: 1, tags: '历史, 小说' }]); assert.equal(h.select.disabled, true); assert.equal(h.tags.disabled, true)
+  assert.match(h.root.allText(), /已有镜像|逐项导入/)
+})
+test('empty, missing or blocked target does not confirm', () => {
+  for (const options of [{...source(), items: []}, {...source(), targetId: 99}]) {
+    const h = setup(options); submit(h); assert.equal(h.confirmed.length, 0)
+  }
+  const h = setup(); h.view.setBlocked('/tmp/private'); submit(h)
+  assert.equal(h.confirmed.length, 0); assert.equal(h.root.allText().includes('/tmp/private'), false)
+})
+test('actual item states update totals and cancellation preserves success', () => {
+  const h = setup(); submit(h)
+  assert.equal(h.view.setItem('a', 'running'), true); assert.equal(h.view.setItem('a', 'success'), true)
+  assert.equal(h.view.setItem('a', 'failed'), false); h.cancel.listeners.click(); h.cancel.listeners.click()
+  assert.equal(h.cancelled.length, 1); assert.match(h.root.allText(), /已成功的项目会保留/)
+  assert.equal(h.view.setItem('b', 'partial'), true); h.view.finish()
+  assert.match(h.root.allText(), /成功 1，已有 0，失败 0，跳过 1，部分完成 1/)
+  assert.match(h.root.allText(), /文件.pdf：成功/); assert.match(h.root.allText(), /目录：部分完成/)
+  h.cancel.listeners.click(); assert.equal(h.cancelled.length, 2)
+})
+test('existing failure and skipped remain distinct', () => {
+  const data = source(); data.items.push({itemId:'c',displayName:'第三项'}, {itemId:'d',displayName:'第四项'})
+  const h = setup(data); submit(h)
+  h.view.setItem('a','existing'); h.view.setItem('b','failed'); h.view.setItem('c','skipped'); h.view.setItem('d','success'); h.view.finish()
+  assert.match(h.root.allText(), /成功 1，已有 1，失败 1，跳过 2/)
+  assert.equal(h.view.setItem('d','failed'), false); assert.equal(h.view.setItem('unknown','success'), false)
+})
+test('failed cancellation allows retry without exposing exception', () => {
+  const h = setup(); submit(h); h.cancel.listeners.click(); assert.equal(h.cancel.disabled, true)
+  h.view.cancelFailed('/Users/private/failure'); assert.equal(h.cancel.disabled, false)
+  assert.match(h.root.allText(), /取消请求未能完成/); assert.doesNotMatch(h.root.allText(), /Users|private/)
+  h.cancel.listeners.click(); assert.equal(h.cancelled.length, 2); assert.match(h.root.allText(), /已成功的项目会保留/)
+})
+test('mock asynchronous executor reports real outcomes and preserves success on stop', async () => {
+  const root = document.createElement('div'); let view, stop = false, release, finishExecution
+  const gate = new Promise(resolve => { release = resolve })
+  const done = new Promise(resolve => { finishExecution = resolve })
+  view = createBatchImportView(root, source(), {
+    onConfirm: async () => {
+      view.setItem('a', 'running'); await Promise.resolve(); view.setItem('a', 'success')
+      await gate
+      view.setItem('b', stop ? 'skipped' : 'success'); view.finish(); finishExecution()
+    },
+    onCancel: () => { stop = true; release() }
+  })
+  root.find('form').listeners.submit({ preventDefault() {} }); await Promise.resolve()
+  root.all('button')[1].listeners.click(); await Promise.resolve(); await done
+  assert.match(root.allText(), /文件.pdf：成功/); assert.match(root.allText(), /目录：跳过/)
+  assert.match(root.allText(), /成功 1，已有 0，失败 0，跳过 2/)
+})
+test('unstarted and unknown items are never reported as success', () => {
+  const h = setup(); submit(h); assert.equal(h.view.setItem('a', 'invented'), false); h.view.setItem('b', 'skipped'); h.view.finish()
+  assert.match(h.root.allText(), /文件.pdf：未执行/); assert.match(h.root.allText(), /目录：跳过/); assert.match(h.root.allText(), /成功 0/)
+})
+test('ignored source numbering uses original interleaved indices only', () => {
+  const data = source(); data.ignored = [{reason:'no_path', sourceIndex:1}, {reason:'unsupported', sourceIndex:4}, {reason:'invalid'}]
+  const h = setup(data); assert.match(h.root.allText(), /来源 2：/); assert.match(h.root.allText(), /来源 5：/)
+  assert.match(h.root.allText(), /忽略的来源：/); assert.doesNotMatch(h.root.allText(), /来源 1：|来源 3：/)
+})
+test('folder targets show names only, never injected path metadata', () => {
+  const data = source(); data.folders = [{id:1,name:'书库',path:'/Users/private/book',children:[{id:2,name:'/Users/private/library',path:'C:\\private\\folder'}]}]
+  const h = setup(data); assert.doesNotMatch(h.root.allText(), /Users|private|library/); assert.match(h.root.allText(), /书库/)
+})
+test('macOS backslash basename is allowed but absolute paths are hidden', () => {
+  const data = source(); data.items[0].displayName = '读书\\笔记.pdf'; data.items[1].displayName = '\\\\server\\share'
+  const h = setup(data); assert.match(h.root.allText(), /读书\\笔记.pdf/); assert.doesNotMatch(h.root.allText(), /server|share/)
+})
+test('uncertain result is distinct and cannot be overwritten', () => {
+  const h = setup(); submit(h); h.view.setItem('a','running'); h.view.setItem('a','unknown'); h.view.setItem('b','skipped'); h.view.finish()
+  assert.match(h.root.allText(), /文件.pdf：结果未知，请检查后重试/); assert.match(h.root.allText(), /结果未知 1/); assert.equal(h.view.setItem('a','failed'), false)
+})
+test('finish cannot freeze an in-flight item', () => {
+  const h = setup(); submit(h); h.view.setItem('a','running'); assert.equal(h.view.finish(), false)
+  assert.match(h.root.allText(), /正在导入/); assert.equal(h.view.setItem('a','success'), true)
+  assert.equal(h.view.finish(), true); assert.match(h.root.allText(), /文件.pdf：成功/)
+})
+test('display names and ignored reasons never echo path or raw exception', () => {
+  const data = source(); data.items[0].displayName = '/Users/test/private.pdf'; data.items[1].displayName = 'C:\\private\\secret'
+  data.ignored = [{reason:'/Users/test/secret'}, {reason:'no_path'}, {reason:'__proto__'}]
+  const h = setup(data); assert.doesNotMatch(h.root.allText(), /Users|private|secret/); assert.match(h.root.allText(), /选择文件或选择文件夹/)
+  assert.match(h.root.allText(), /项目 1：未执行/)
+})

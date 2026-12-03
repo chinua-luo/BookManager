@@ -1,0 +1,101 @@
+import { folderTargets } from './folder-targets.js'
+
+// Presentation only. The caller owns execution, target revalidation and cancellation.
+const LABELS = Object.freeze({ pending: '未执行', running: '正在导入', success: '成功', existing: '已有', failed: '失败', skipped: '跳过', partial: '部分完成', unknown: '结果未知，请检查后重试' })
+const REASONS = Object.freeze({ no_path: '无法获取来源，请使用选择文件或选择文件夹方式重试。', unsupported: '不支持的来源类型。', invalid: '无法处理此项目。' })
+const TERMINAL = new Set(['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'])
+
+function safeName(value, index) {
+  return typeof value === 'string' && value && !/[\/\x00-\x1f\x7f]/.test(value) && !/^(?:[a-zA-Z]:|\\\\)/.test(value) && value !== '.' && value !== '..' && value.length <= 255 ? value : '项目 ' + (index + 1)
+}
+
+export function createBatchImportView(root, { folders, targetId, items, ignored = [] }, { onConfirm, onCancel }) {
+  const document = root.ownerDocument
+  const node = (tag, text, className) => {
+    const el = document.createElement(tag)
+    if (text != null) el.textContent = text
+    if (className) el.className = className
+    return el
+  }
+  // Only numeric IDs and validated folder names reach folderTargets; discard path-like metadata.
+  const safeFolders = nodes => (Array.isArray(nodes) ? nodes : []).filter(folder => folder && Number.isSafeInteger(folder.id)).map(folder => ({
+    id: folder.id, name: safeName(folder.name, 0), children: safeFolders(folder.children)
+  }))
+  const tree = safeFolders(folders)
+  const ids = folderTargets(tree).map(item => item.id)
+  if (Number.isSafeInteger(targetId)) ids.push(targetId)
+  const targets = folderTargets(tree, ids)
+  const entries = items.map((item, index) => ({ id: item.itemId, name: safeName(item.displayName, index), state: 'pending' }))
+  if (new Set(entries.map(item => item.id)).size !== entries.length) throw new Error('Duplicate item id')
+  let submitted = false, finished = false, cancelRequested = false, cancelFailed = false, blocked = false
+  const form = node('form', null, 'form-stack')
+  const targetLabel = node('label', '共同目标文件夹')
+  const select = node('select', null, 'dialog-select'); select.setAttribute('aria-label', '共同目标文件夹')
+  for (const target of targets) {
+    const option = node('option', target.path); option.value = String(target.id); option.disabled = target.missing
+    if (target.id === targetId) option.selected = true
+    select.append(option)
+  }
+  targetLabel.append(select)
+  const tagsLabel = node('label', '统一标签（逗号分隔）')
+  const tags = node('input'); tags.setAttribute('aria-label', '统一标签'); tagsLabel.append(tags)
+  const notice = node('p', '', 'dialog-hint'); notice.setAttribute('role', 'status'); notice.setAttribute('aria-live', 'polite')
+  const confirm = node('button', '确认导入', 'dialog-button primary'); confirm.type = 'submit'
+  const cancel = node('button', '取消', 'dialog-button'); cancel.type = 'button'
+  form.append(targetLabel, tagsLabel, notice, confirm, cancel)
+  const ignoredSection = node('section'); ignoredSection.append(node('h3', '忽略项'))
+  const ignoredList = node('ul')
+  if (!ignored.length) ignoredList.append(node('li', '无'))
+  ignored.forEach(item => {
+    const label = Number.isSafeInteger(item.sourceIndex) && item.sourceIndex >= 0 ? '来源 ' + (item.sourceIndex + 1) : '忽略的来源'
+    ignoredList.append(node('li', label + '：' + (Object.hasOwn(REASONS, item.reason) ? REASONS[item.reason] : REASONS.invalid)))
+  })
+  ignoredSection.append(ignoredList)
+  const queue = node('section'); queue.append(node('h3', '导入进度'))
+  const summary = node('p', '', 'dialog-hint'); summary.setAttribute('role', 'status'); summary.setAttribute('aria-live', 'polite')
+  const list = node('ol'); queue.append(summary, list)
+  root.replaceChildren(form, ignoredSection, queue)
+
+  function render() {
+    const counts = Object.fromEntries(Object.keys(LABELS).map(key => [key, 0]))
+    for (const entry of entries) counts[entry.state]++
+    summary.textContent = '成功 ' + counts.success + '，已有 ' + counts.existing + '，失败 ' + counts.failed + '，跳过 ' + (counts.skipped + ignored.length) + '，部分完成 ' + counts.partial + '，结果未知 ' + counts.unknown + '。'
+    list.replaceChildren(...entries.map(entry => node('li', entry.name + '：' + LABELS[entry.state])))
+    const target = targets.find(item => String(item.id) === select.value && !item.missing)
+    confirm.disabled = submitted || finished || blocked || !entries.length || !target
+    select.disabled = submitted || finished; tags.disabled = submitted || finished
+    if (blocked) notice.textContent = '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
+    else if (finished) notice.textContent = '导入已结束。已成功的项目会保留；部分完成的文件夹请检查结果。'
+    else if (cancelRequested) notice.textContent = '正在取消；已成功的项目会保留。'
+    else if (cancelFailed) notice.textContent = '取消请求未能完成，可再次尝试；已成功的项目会保留。'
+    else if (submitted) notice.textContent = '逐项导入中；失败或已有项目不会阻止后续项目。'
+    else if (!entries.length) notice.textContent = '没有有效项目，不会开始导入。'
+    else if (!target) notice.textContent = '目标文件夹已失效，请重新选择。'
+    else notice.textContent = '已有镜像保留名称、备注和标签；已成功的项目不会因后续失败而撤销。'
+    cancel.textContent = finished ? '关闭' : submitted ? '取消导入' : '取消'
+    cancel.disabled = cancelRequested && !finished
+  }
+  select.addEventListener('change', render)
+  form.addEventListener('submit', event => {
+    event.preventDefault(); render()
+    if (confirm.disabled) return
+    const target = targets.find(item => String(item.id) === select.value && !item.missing)
+    submitted = true; render(); onConfirm({ targetId: target.id, tags: tags.value })
+  })
+  cancel.addEventListener('click', () => {
+    if (cancelRequested && !finished) return
+    if (submitted && !finished) { cancelRequested = true; cancelFailed = false }
+    render(); onCancel()
+  })
+  render()
+  return {
+    setItem(itemId, state) {
+      const entry = entries.find(item => item.id === itemId)
+      if (!entry || !Object.hasOwn(LABELS, state) || finished || TERMINAL.has(entry.state)) return false
+      entry.state = state; render(); return true
+    },
+    finish() { if (entries.some(entry => entry.state === 'running')) return false; finished = true; render(); return true },
+    cancelFailed() { if (!finished && cancelRequested) { cancelRequested = false; cancelFailed = true; render() } },
+    setBlocked() { blocked = true; render() }
+  }
+}
