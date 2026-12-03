@@ -31,12 +31,15 @@ class IndependentModelChecks(unittest.TestCase):
         model = ListModel('batch_1', [])
         self.assertEqual(model.page(encoded())['items'], [])
         self.assertIsNone(model.page(encoded())['nextCursor'])
-        model = ListModel('batch_1', list(range(100)))
+        entries = [dict(itemId='item_1', entryId=f'entry_{i}', parentEntryId=None,
+                        kind='file', displayName=f'file_{i}.pdf', depth=0)
+                   for i in range(101)]
+        model = ListModel('batch_1', entries[:100])
         self.assertIsNone(model.page(encoded(limit=100))['nextCursor'])
-        model = ListModel('batch_1', list(range(101)))
+        model = ListModel('batch_1', entries)
         first = model.page(encoded(limit=100))
-        self.assertEqual(model.page(encoded(cursor=first['nextCursor']))['items'], [100])
-        model.rescan([99])
+        self.assertEqual(model.page(encoded(cursor=first['nextCursor']))['items'], entries[100:])
+        model.rescan(entries[99:100])
         with self.assertRaisesRegex(ContractError, 'INVALID_ARGUMENT'):
             model.page(encoded(manifestVersion=2, cursor=first['nextCursor']))
 

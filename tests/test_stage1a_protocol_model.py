@@ -35,6 +35,32 @@ def validate_list(body):
     return value
 
 
+ENTRY_FIELDS = ('itemId', 'entryId', 'parentEntryId', 'kind', 'displayName', 'depth')
+
+
+def project_entry(entry):
+    """Project internal synthetic data to the exact, scalar list response shape."""
+    if not isinstance(entry, dict) or any(field not in entry for field in ENTRY_FIELDS):
+        raise ContractError('INTERNAL_ERROR')
+    result = {field: entry[field] for field in ENTRY_FIELDS}
+    for field in ('itemId', 'entryId'):
+        if not isinstance(result[field], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', result[field], flags=re.ASCII):
+            raise ContractError('INTERNAL_ERROR')
+    parent = result['parentEntryId']
+    if parent is not None and (not isinstance(parent, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', parent, flags=re.ASCII)):
+        raise ContractError('INTERNAL_ERROR')
+    if result['kind'] not in ('file', 'directory'):
+        raise ContractError('INTERNAL_ERROR')
+    name = result['displayName']
+    # A display component is not a path. Conservatively reject either separator.
+    if not isinstance(name, str) or '/' in name or chr(92) in name:
+        raise ContractError('INTERNAL_ERROR')
+    depth = result['depth']
+    if type(depth) is not int or depth < 0 or (depth == 0) != (parent is None):
+        raise ContractError('INTERNAL_ERROR')
+    return result
+
+
 class ListModel:
     """Synthetic in-memory pagination only: no source or authorization logic."""
     def __init__(self, batch, entries, library='lib_1'):
@@ -61,11 +87,12 @@ class ListModel:
                 raise ContractError('INVALID_ARGUMENT')
             offset = self.cursors[request['cursor']]
         end = min(offset + request.get('limit', 50), len(self.entries))
+        items = [project_entry(entry) for entry in self.entries[offset:end]]
         next_cursor = None
         if end < len(self.entries):
             next_cursor = secrets.token_urlsafe(24)
             self.cursors[next_cursor] = end
-        return {'items': self.entries[offset:end], 'nextCursor': next_cursor, 'manifestVersion': self.version}
+        return {'items': items, 'nextCursor': next_cursor, 'manifestVersion': self.version}
 
 
 def encoded(**changes):
@@ -91,6 +118,34 @@ class Stage1AListModelTests(unittest.TestCase):
                 self.assert_invalid(body)
         self.assertEqual(validate_list(encoded(limit=100))['limit'], 100)
         self.assertEqual(validate_list(encoded())['manifestVersion'], 1)
+
+    def test_projection_drops_unknown_and_nested_private_data(self):
+        entry = dict(itemId='item_1', entryId='entry_1', parentEntryId=None,
+                     kind='file', displayName='ordinary.pdf', depth=0,
+                     sourcePath='/private/user/book.pdf', fingerprint='secret',
+                     extra={'nested': [{'sourcePath': '/private/nested'}]})
+        model = ListModel('batch_1', [entry])
+        result = model.page(encoded())['items'][0]
+        self.assertEqual(set(result), set(ENTRY_FIELDS))
+        self.assertNotIn('sourcePath', json.dumps(result))
+        self.assertNotIn('secret', json.dumps(result))
+        result['displayName'] = 'mutated.pdf'
+        self.assertEqual(model.page(encoded())['items'][0]['displayName'], 'ordinary.pdf')
+
+    def test_projection_rejects_paths_and_nested_known_values(self):
+        original = dict(itemId='item_1', entryId='entry_1', parentEntryId=None,
+                        kind='file', displayName='ordinary.pdf', depth=0)
+        for field, value in (('displayName', '/private/user/book.pdf'),
+                             ('displayName', r'C:\Users\user\book.pdf'),
+                             ('displayName', {'nested': '/private/user/book.pdf'}),
+                             ('itemId', {'id': 'item_1'}),
+                             ('kind', {'kind': 'file'}),
+                             ('depth', True), ('depth', {'value': 0}),
+                             ('parentEntryId', {'id': 'parent'})):
+            with self.subTest(field=field, value=value):
+                model = ListModel('batch_1', [{**original, field: value}])
+                with self.assertRaisesRegex(ContractError, '^INTERNAL_ERROR$'):
+                    model.page(encoded())
 
     def test_pagination_is_complete_and_cursor_rejected_on_rescan(self):
         entries = [dict(itemId='item_1', entryId=f'entry_{i}', parentEntryId=None,
