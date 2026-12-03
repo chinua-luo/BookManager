@@ -5,6 +5,8 @@ const {spawnSync} = require('node:child_process');
 const {createSample} = require('./samples.cjs');
 const addon = require('./addon.node');
 const kind = process.env.BOOKMANAGER_PROBE_KIND;
+const mode = process.env.BOOKMANAGER_PROBE_MODE;
+if (!['before-open','during-drag'].includes(mode)) throw Error('invalid mode');
 const sample = createSample(kind);
 app.setPath('userData', path.join(sample.base, 'userData'));
 function log(event, data={}) { console.log(JSON.stringify({event, monotonic_ns:process.hrtime.bigint().toString(), ...data})); }
@@ -14,7 +16,7 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({width:680,height:300,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
   await win.loadURL('data:text/html,<title>Isolated identity probe</title>');
   addon.install(win.getNativeWindowHandle(), sample.source, kind === 'directory', () => {
-    log('reference-received-before-injection', {kind});
+    log(mode === 'during-drag' ? 'drag-entered-before-injection' : 'reference-received-before-injection', {kind,mode});
     sample.inject();
     const replacement=fs.lstatSync(sample.source);
     log('injection-completed-before-reference-open', {kind,replacement_differs:!equal(sample.initial,replacement)});
@@ -28,7 +30,7 @@ app.whenReady().then(async () => {
       log('identity-comparison', {kind,opened_matches_oracle:equal(opened,sample.initial),opened_matches_replacement:equal(opened,replacement),replacement_differs:!equal(replacement,sample.initial),worker_exit:child.status,worker_marker:worker?.marker ?? null,worker_matches_opened:!!worker && worker.dev===opened.dev && worker.ino===opened.ino});
     } catch(e) { log('comparison-failed',{kind,code:e.code || 'error'}); }
     finally {fs.closeSync(fd);}
-  });
-  log('ready',{kind,sample:sample.source,sandbox:true,contextIsolation:true,nodeIntegration:false});
+  }, mode === 'during-drag');
+  log('ready',{kind,mode,sample:sample.source,sandbox:true,contextIsolation:true,nodeIntegration:false});
 }).catch(e=>{log('startup-error',{code:e.code || 'error'}); app.exit(2);});
 app.on('window-all-closed',()=>{fs.closeSync(sample.oracle);app.quit();});

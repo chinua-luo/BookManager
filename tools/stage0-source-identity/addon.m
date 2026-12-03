@@ -7,6 +7,16 @@
 // Disposable one-window research overlay; not an authorization mechanism.
 static napi_env env0; static napi_ref inject0, done0; static NSString *source0;
 static NSView *overlay0; static BOOL attempted0; static BOOL directory0;
+static BOOL injectOnEnter0, entered0, injectionOK0;
+static BOOL inject_sample(void) {
+    napi_handle_scope scope;
+    if (napi_open_handle_scope(env0,&scope)!=napi_ok) return NO;
+    napi_value global, cb, ignored, exception; napi_get_global(env0,&global); napi_get_reference_value(env0,inject0,&cb);
+    if (napi_call_function(env0,global,cb,0,NULL,&ignored)!=napi_ok) {
+        napi_get_and_clear_last_exception(env0,&exception); napi_close_handle_scope(env0,scope); return NO;
+    }
+    napi_close_handle_scope(env0,scope); return YES;
+}
 static void done(int fd, const char *status, BOOL reference, BOOL rawPresent) {
     napi_handle_scope scope;
     if (napi_open_handle_scope(env0, &scope)!=napi_ok) { if(fd>=0) close(fd); return; }
@@ -27,7 +37,13 @@ static void done(int fd, const char *status, BOOL reference, BOOL rawPresent) {
     [[NSColor colorWithCalibratedRed:.90 green:.94 blue:1 alpha:1] setFill]; NSRectFill(self.bounds);
     [@"只拖入本轮专用 source" drawAtPoint:NSMakePoint(25,80) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}];
 }
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return NSDragOperationCopy; }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if (injectOnEnter0 && !entered0) {
+        entered0=YES; injectionOK0=inject_sample();
+        if (!injectionOK0) { done(-1,"injection-failed",NO,NO); return NSDragOperationNone; }
+    }
+    return NSDragOperationCopy;
+}
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     if (attempted0) return NO; attempted0=YES;
     NSPasteboard *board=sender.draggingPasteboard;
@@ -36,17 +52,16 @@ static void done(int fd, const char *status, BOOL reference, BOOL rawPresent) {
     if(items.count!=1) { done(-1,"invalid-item-count",NO,rawPresent); return NO; }
     NSURL *url=items[0]; BOOL isRef=url.isFileReferenceURL;
     NSString *actual=url.filePathURL.path.stringByResolvingSymlinksInPath;
-    if (!url.isFileURL || !isRef || ![actual isEqualToString:source0.stringByResolvingSymlinksInPath]) {
+    NSString *held=[[source0 stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"original-held"];
+    BOOL samplePath=[actual isEqualToString:source0.stringByResolvingSymlinksInPath];
+    if (injectOnEnter0) samplePath=samplePath || [actual isEqualToString:held.stringByResolvingSymlinksInPath];
+    if (!url.isFileURL || !isRef || !samplePath) {
         done(-1,"not-sample-reference",isRef,rawPresent); return NO;
     }
-    // The callback only changes the main process's newly-created disposable sample.
-    napi_handle_scope scope;
-    if (napi_open_handle_scope(env0,&scope)!=napi_ok) { done(-1,"handle-scope-failed",isRef,rawPresent); return NO; }
-    napi_value global, cb, ignored, exception; napi_get_global(env0,&global); napi_get_reference_value(env0,inject0,&cb);
-    if (napi_call_function(env0,global,cb,0,NULL,&ignored)!=napi_ok) {
-        napi_get_and_clear_last_exception(env0,&exception); napi_close_handle_scope(env0,scope); done(-1,"injection-failed",isRef,rawPresent); return NO;
+    // Only the isolated sample is modified; no product authorization is conferred.
+    if ((injectOnEnter0 && !injectionOK0) || (!injectOnEnter0 && !inject_sample())) {
+        done(-1,"injection-failed",isRef,rawPresent); return NO;
     }
-    napi_close_handle_scope(env0,scope);
     int flags=O_RDONLY|O_NOFOLLOW|O_NONBLOCK|(directory0 ? O_DIRECTORY : 0);
     int fd=open(url.fileSystemRepresentation,flags);
     if(fd<0) { done(-1,"reference-open-failed",isRef,rawPresent); return NO; }
@@ -54,16 +69,16 @@ static void done(int fd, const char *status, BOOL reference, BOOL rawPresent) {
 }
 @end
 static napi_value install(napi_env env,napi_callback_info info) {
-    size_t count=5,size=0,len=0; void *bytes=NULL; napi_value a[5],out; napi_valuetype t1,t2; bool directory=false;
+    size_t count=6,size=0,len=0; void *bytes=NULL; napi_value a[6],out; napi_valuetype t1,t2; bool directory=false, early=false;
     napi_get_undefined(env,&out); napi_get_cb_info(env,info,&count,a,NULL,NULL);
-    if (count!=5 || napi_get_buffer_info(env,a[0],&bytes,&size)!=napi_ok || size!=sizeof(void *)) { napi_throw_error(env,NULL,"invalid native view"); return out; }
+    if (count!=6 || napi_get_buffer_info(env,a[0],&bytes,&size)!=napi_ok || size!=sizeof(void *)) { napi_throw_error(env,NULL,"invalid native view"); return out; }
     napi_typeof(env,a[3],&t1); napi_typeof(env,a[4],&t2);
-    if (overlay0 || t1!=napi_function || t2!=napi_function || napi_get_value_bool(env,a[2],&directory)!=napi_ok || napi_get_value_string_utf8(env,a[1],NULL,0,&len)!=napi_ok || !len || len>4096) { napi_throw_error(env,NULL,"invalid arguments"); return out; }
+    if (overlay0 || t1!=napi_function || t2!=napi_function || napi_get_value_bool(env,a[5],&early)!=napi_ok || napi_get_value_bool(env,a[2],&directory)!=napi_ok || napi_get_value_string_utf8(env,a[1],NULL,0,&len)!=napi_ok || !len || len>4096) { napi_throw_error(env,NULL,"invalid arguments"); return out; }
     char *buf=calloc(len+1,1); if(!buf) { napi_throw_error(env,NULL,"allocation failure"); return out; }
     napi_get_value_string_utf8(env,a[1],buf,len+1,&len); source0=[NSString stringWithUTF8String:buf]; free(buf);
     void *ptr=NULL; memcpy(&ptr,bytes,sizeof(ptr)); NSView *parent=(__bridge NSView *)ptr;
     if(!source0 || ![source0.lastPathComponent isEqualToString:@"source"] || !parent || ![parent isKindOfClass:NSView.class] || !NSThread.isMainThread) { napi_throw_error(env,NULL,"invalid view or sample"); return out; }
-    env0=env; directory0=directory; napi_create_reference(env,a[3],1,&inject0); napi_create_reference(env,a[4],1,&done0);
+    env0=env; directory0=directory; injectOnEnter0=early; napi_create_reference(env,a[3],1,&inject0); napi_create_reference(env,a[4],1,&done0);
     overlay0=[[IdentityOverlay alloc] initWithFrame:parent.bounds]; overlay0.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
     [parent addSubview:overlay0 positioned:NSWindowAbove relativeTo:nil]; return out;
 }

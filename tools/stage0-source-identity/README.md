@@ -17,4 +17,21 @@ bash tools/stage0-source-identity/run.sh directory
 
 持有原 fd 仅为实验对照，不是系统授予生产应用的来源能力；pasteboard 或 Finder 可能在回调之前建立或延迟生成引用，首次读取/解析也可能改变时序。此实验只覆盖**获得引用之后、首次打开之前**的替换，不证明拖动开始时身份、所有文件系统、目录树内容一致性、生产窗口/IPC、授权、过期、恢复或实际产品安全。窗口外先拖动再替换等更早时序请参照 [阶段 0 计划](../../docs/stage0-source-identity-plan.md)；不支持或不可证明的来源仍须拒绝，不可路径降级。
 
-自动自检：`node --test tools/stage0-source-identity/test.cjs`。测试覆盖两种样本的隔离替换、参照 fd 的工作进程继承、无效种类/变更样本/已存在目标拒绝和扩展编译，不涉及真实 Finder、实际授权或 GUI。
+## 用户提供的桌面结果（2026-12-03，UTC+08:00）
+
+用户提供的本机 Finder 两轮日志（`file` 和 `directory`，默认 `before-open`）均显示：先收到引用，再替换（`replacement_differs=true`），然后 `reference-opened`，返回 URL 的 `received_is_reference=true`，类型列表 `pasteboard_file_url_type=true`。打开对象匹配实验预持参照而非替代对象，子进程退出 0、读取标记 `original` 且与打开对象身份匹配。这里记录用户提供日志，不是本次由记录者独立观察，也不保存临时绝对路径。
+
+这是当前两轮特定样本中“收到引用后至首次打开前路径替换”的局部结果。它不证明拖动开始前或窗口进入前的身份绑定、引用由谁何时建立、所有卷或来源表现，也不验证页面 IPC、授权、长生命周期或崩溃；预持 fd 是测试对照，不是生产凭据。样本解析可能影响时序，类型列表不等于原始字节。阶段 0 仍未签收。
+
+## 更早的拖动中对照（新模式尚未实际桌面验证）
+
+```bash
+bash tools/stage0-source-identity/run.sh file during-drag
+bash tools/stage0-source-identity/run.sh directory during-drag
+```
+
+两轮各自等待 `ready` 后，用 Finder 抓住该轮专用 `source` 拖入蓝色区域，**保持鼠标按住**，观察 `drag-entered-before-injection` 及 `injection-completed-before-reference-open` 后再松开；保留脱敏结果和实际操作。如果 Finder 取消拖动、窗口未收到回调、没有注入或松开后无结果，记录未完成。首次进入即对专用样本注入，即使随后取消拖动也不会恢复；关闭并重新运行取得新样本，勿拖入其他文件。收到引用后仅允许其解析到此轮原样本或替代样本，然后直接以引用打开并分别记录身份；不接受其他来源路径、不回退路径。
+
+此注入发生在 `draggingEntered` 内、实验首次读取 pasteboard 前以及用户松手之前；Finder、系统或框架可能已提前接触或建立引用，不能据此确定建立时刻，也不覆盖进入窗口之前的替换。执行时务必保持原有沙箱与隔离；真实结果未观察之前不能声称该模式通过。
+
+自动自检：`node --test tools/stage0-source-identity/test.cjs`。测试覆盖两种样本的隔离替换、参照 fd 的工作进程继承、无效种类/变更样本/已存在目标拒绝、启动参数和扩展编译，不涉及真实 Finder、实际授权或 GUI。

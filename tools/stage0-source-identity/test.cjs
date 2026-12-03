@@ -13,6 +13,12 @@ for(const kind of ['file','directory']) test(`${kind}: replacement and worker re
  } finally {cleanup(s);}
 });
 test('invalid kind rejected before sample creation',()=>assert.throws(()=>createSample('../file'),/invalid kind/));
+test('launcher rejects invalid mode or extra arguments before launching',()=>{
+ const script=path.join(__dirname,'run.sh');
+ for (const args of [['file','invalid'],['file','during-drag','extra']]) {
+  const r=spawnSync('/bin/bash',[script,...args],{encoding:'utf8'}); assert.equal(r.status,2);
+ }
+});
 test('changed sample is rejected before injection',()=>{
  const s=createSample('file'); try {fs.renameSync(s.source,path.join(s.base,'other')); fs.symlinkSync('other',s.source); assert.throws(()=>s.inject(),/sample changed/); assert.equal(fs.readFileSync(path.join(s.base,'other'),'utf8'),'original');} finally {cleanup(s);}
 });
@@ -21,6 +27,6 @@ test('pre-existing held target is not overwritten',()=>{
 });
 test('native receiver compiles and rejects malformed view handles',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bookmanager-identity-addon-test-'));
- try { const binary=path.join(dir,'addon.node'); const c=spawnSync('/usr/bin/clang',['-fobjc-arc','-Wall','-Wextra','-Wno-unused-parameter','-bundle','-undefined','dynamic_lookup','-I/usr/local/include/node','-framework','Cocoa',path.join(__dirname,'addon.m'),'-o',binary],{encoding:'utf8'}); assert.equal(c.status,0,c.stderr); const a=require(binary); assert.throws(()=>a.install(),/invalid native view/); assert.throws(()=>a.install(Buffer.alloc(1),'source',false,()=>{},()=>{}),/invalid native view/); }
+ try { const binary=path.join(dir,'addon.node'); const c=spawnSync('/usr/bin/clang',['-fobjc-arc','-Wall','-Wextra','-Wno-unused-parameter','-bundle','-undefined','dynamic_lookup','-I/usr/local/include/node','-framework','Cocoa',path.join(__dirname,'addon.m'),'-o',binary],{encoding:'utf8'}); assert.equal(c.status,0,c.stderr); const a=require(binary); assert.throws(()=>a.install(),/invalid native view/); assert.throws(()=>a.install(Buffer.alloc(1),'source',false,()=>{},()=>{},true),/invalid native view/); assert.throws(()=>a.install(Buffer.alloc(8),'/tmp/source',false,()=>{},()=>{},'during-drag'),/invalid arguments/); }
  finally {assert.match(path.basename(dir),/^bookmanager-identity-addon-test-/);fs.rmSync(dir,{recursive:true,force:true});}
 });

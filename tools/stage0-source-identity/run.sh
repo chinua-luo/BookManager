@@ -1,6 +1,8 @@
 #!/bin/bash
 set -eu
-case "${1:-}" in file|directory) export BOOKMANAGER_PROBE_KIND="$1";; *) echo 'usage: bash run.sh file|directory' >&2; exit 2;; esac
+case "${1:-}" in file|directory) export BOOKMANAGER_PROBE_KIND="$1";; *) echo 'usage: bash run.sh file|directory [before-open|during-drag]' >&2; exit 2;; esac
+case "${2:-before-open}" in before-open|during-drag) export BOOKMANAGER_PROBE_MODE="${2:-before-open}";; *) echo 'invalid mode' >&2; exit 2;; esac
+if [ "$#" -gt 2 ]; then echo 'too many arguments' >&2; exit 2; fi
 probe_dir=$(cd "$(dirname "$0")" && pwd)
 repo_dir=$(cd "$probe_dir/../.." && pwd)
 runtime="$repo_dir/electron/runtime/darwin-arm64/BookManager.app"
