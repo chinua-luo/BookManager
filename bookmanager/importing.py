@@ -127,7 +127,8 @@ def _safe_failure(error: Exception) -> dict[str, str]:
 
 
 def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts: StructuredFileName,
-                note: str, tags, request_id: str | None = None, *, details: dict | None = None) -> dict[str, Any]:
+                note: str, tags, request_id: str | None = None, *, details: dict | None = None,
+                preserve_existing_article: bool = False) -> dict[str, Any]:
     folder_ids = target_ids({'folderIds': folder_ids})
     request_id = validate_request_id(request_id if request_id is not None else uuid.uuid4().hex)
     details = details if details is not None else {}
@@ -135,7 +136,10 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
     tags = normalize_tag_names(tags)
     # Curated naming errors remain field-specific at the API boundary.
     build_structured_file_name(parts)
-    fingerprint = hashlib.sha256(json.dumps({'path': str(source), 'folders': folder_ids, 'parts': parts.__dict__, 'note': note, 'tags': tags}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    fingerprint_fields = {'path': str(source), 'folders': folder_ids, 'parts': parts.__dict__, 'note': note, 'tags': tags}
+    if preserve_existing_article:
+        fingerprint_fields['preserveExistingArticle'] = True
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     key = _key(store, request_id)
     details.update(request_id=request_id, target_folder_ids=folder_ids, target_count=len(folder_ids), stage='validate')
     with _guard:
@@ -201,7 +205,8 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 # The first item also applies the existing article-tag rule, within
                 # this same transaction; later targets reuse any auto-created item.
                 if document_id is None or not created:
-                    item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared)
+                    item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared,
+                                                   _preserve_existing_article=preserve_existing_article)
                     document_id = store.get_item(item_id).document_id
                 else:
                     item_id = store.mirror_item(created[0], folder_id, parts, note, tags)
@@ -218,7 +223,7 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 previous = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (article_folder, document_id)).fetchone()
                 if previous:
                     auto_id = int(previous['id'])
-                    if not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
+                    if not preserve_existing_article and not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
                         store._replace_item_tags(auto_id, (*store.get_item(auto_id).tags, 'article'))
                 else:
                     auto_id = store.mirror_item((created + existing)[0], article_folder, parts, note, tags)

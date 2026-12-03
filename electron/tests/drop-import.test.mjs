@@ -1,0 +1,42 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDropImports } from '../drop-import.mjs'
+
+const tree = { libraryId:'lib', folders:[{id:1, children:[]}] }
+const info = {isFile:()=>true, isDirectory:()=>false, isSymbolicLink:()=>false}
+test('lost response remains unknown and is not automatically retried', async () => {
+  let posted, posts = 0, receipt = {state:'pending'}
+  const api = createDropImports({stat:async()=>info, newId:(()=>{let n=0;return()=>String(++n)})(),
+    post:async (_path, body) => {posts++; posted=body; throw new Error('lost response')},
+    read:async p => p === '/api/tree' ? tree : receipt })
+  const batch = await api.register([{path:'/private/test.txt',kind:'file'}])
+  assert.equal(JSON.stringify(batch).includes('/private/'),false)
+  const input={libraryId:'lib',folderIds:[1],tags:[],nameParts:{}}
+  const result = await api.execute(batch.batchId,batch.items[0].itemId,input)
+  assert.equal(result.state,'unknown'); assert.ok(posted.requestId)
+  await assert.rejects(api.execute(batch.batchId,batch.items[0].itemId,input)); assert.equal(posts,1)
+  receipt = {state:'success',result:{stats:{created:1},entries:[]}}
+  assert.equal((await api.status(batch.batchId,batch.items[0].itemId)).state,'success')
+})
+test('mixed input preserves ordering and ignores text without exposing paths', async () => {
+  const api = createDropImports({stat:async p=>p.endsWith('dir') ? {isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false} : info, read:async()=>tree,post:async()=>({})})
+  const batch = await api.register([{kind:'file',path:'/private/one.txt'},{kind:'text',path:''},{kind:'file',path:'/private/dir'},{kind:'file',path:''}])
+  assert.deepEqual(batch.items.map(x=>[x.kind,x.sourceIndex]),[['file',0],['folder',2]])
+  assert.deepEqual(batch.ignored.map(x=>[x.reason,x.sourceIndex]),[['invalid',1],['no_path',3]])
+  assert.equal(JSON.stringify(batch).includes('/private/'),false)
+})
+test('wrong library never reaches business post', async () => {
+  let posts=0
+  const api=createDropImports({stat:async()=>info,read:async()=>tree,post:async()=>{posts++;return {}}})
+  const batch=await api.register([{kind:'file',path:'/private/one.txt'}])
+  await assert.rejects(api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'other',folderIds:[1],tags:[]}))
+  assert.equal(posts,0)
+})
+test('folder partial is preserved and never routes to file import', async () => {
+  let route, body
+  const api = createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),
+    read:async()=>tree, post:async(p,b)=>{route=p;body=b;return {errors:['skipped']} }})
+  const batch=await api.register([{path:'/private/dir',kind:'file'}])
+  assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]})).state,'partial')
+  assert.equal(route,'/api/import/folder');assert.equal(body.path,'/private/dir')
+})

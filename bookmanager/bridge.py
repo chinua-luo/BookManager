@@ -395,7 +395,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
     @_migration_guard
     def do_POST(self) -> None:  # noqa: N802
         self._response_started = False
-        with diagnostic_scope(self.server.library_home):
+        with diagnostic_scope(self.server.library_home, private_import=self.headers.get('X-BookManager-Drop') == '1'):
             self._do_post()
 
     def _do_post(self) -> None:
@@ -512,6 +512,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if operation is None:
             return
         event, message = operation
+        if self.headers.get('X-BookManager-Drop') == '1':
+            document_name = None
+            details = {key: value for key, value in details.items() if type(value) in (int, float, bool)}
+            error = ValueError('导入操作失败（路径已隐藏）') if error else None
         self.server.log_operation(
             event=event,
             message=message,
@@ -874,7 +878,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             parts = name_parts_from_payload(dict(payload.get("nameParts") or {}), source.name)
             result = import_file(store, source, folder_ids, parts, str(payload.get("note", "")),
                                  normalize_tag_names(payload.get("tags", ())), request_id,
-                                 details=self._operation_details)
+                                 details=self._operation_details,
+                                 preserve_existing_article=self.headers.get('X-BookManager-Drop') == '1')
             # Receipt results are snapshots; replay remains valid even if a user
             # subsequently moved or deleted one of the returned items.
             items = []
@@ -990,6 +995,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             cancel_requested = lambda: self.server.folder_job_cancelled(job_id)  # noqa: E731
         store = self.server.open_store()
         try:
+            if 'libraryId' in payload:
+                identity = store.conn.execute('SELECT library_id FROM library_identity WHERE id=1').fetchone()
+                if identity is None or payload['libraryId'] != identity['library_id']:
+                    raise ImportProblem('library_changed', '当前书库已变化，本次未开始导入。')
             root_id, folder_count, file_count, errors = self._import_folder_tree(
                 store,
                 source,

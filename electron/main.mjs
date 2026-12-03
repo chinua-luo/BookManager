@@ -1,4 +1,5 @@
 import { createUndoAction } from './undo-action.mjs'
+import { createDropImports } from './drop-import.mjs'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } from 'electron'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -173,7 +174,7 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(true)
   mainWindow.webContents.on('render-process-gone', (_event, details) => { console.error('Renderer process exited:', details); if (!quitting) reportFatal('renderer', '界面异常', '界面进程意外退出，请重启软件') })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) navigationGeneration++ })
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { navigationGeneration++; dropImports.clear() } })
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!bridgeUrl || new URL(targetUrl).origin !== new URL(bridgeUrl).origin) event.preventDefault()
   })
@@ -282,6 +283,49 @@ ipcMain.handle('clipboard:copy-file-name', (_event, name) => clipboard.writeText
 ipcMain.handle('clipboard:read-text', () => clipboard.readText())
 ipcMain.handle('clipboard:write-text', (_event, text) => clipboard.writeText(String(text || '')))
 const mutationGate = createMutationGate()
+async function privateDropRequest(pathname, payload) {
+  let response
+  try {
+    response = await bridgeFetch(pathname, payload === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-BookManager-Drop': '1' }, body: JSON.stringify(payload)
+    })
+    const envelope = await response.json()
+    // Folder import can create its root even when every file is skipped.
+    if (pathname === '/api/import/folder' && response.ok && envelope?.error_type === 'import_failed' && Number(envelope?.stats?.failed) > 0) return { errors: ['部分内容无法导入'] }
+    if (!response.ok || !envelope?.ok || !envelope.data || typeof envelope.data !== 'object') {
+      const code = typeof envelope?.error_type === 'string' && /^[a-z_]{1,80}$/.test(envelope.error_type) ? envelope.error_type : 'import_unknown'
+      throw Object.assign(new Error('导入操作失败，请检查来源和目标。'), { code })
+    }
+    return envelope.data
+  } catch (error) {
+    if (error?.code && /^[a-z_]{1,80}$/.test(error.code)) throw error
+    throw Object.assign(new Error('导入结果暂时无法确认。'), { code: 'import_unknown' })
+  }
+}
+const dropImports = createDropImports({ post: (pathname, payload) => privateDropRequest(pathname, payload), read: pathname => privateDropRequest(pathname) })
+function trustedDrop(event) { if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('导入操作不可用。') }
+for (const [channel, operation] of [
+  ['drop:register', 'register'], ['drop:candidate', 'candidate'], ['drop:metadata', 'metadata'],
+  ['drop:execute', 'execute'], ['drop:status', 'status'], ['drop:cancel', 'cancel'], ['drop:release', 'release']
+]) {
+  ipcMain.handle(channel, (event, ...args) => {
+    trustedDrop(event)
+    const revision = navigationGeneration
+    const run = () => {
+      if (revision !== navigationGeneration || !isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('导入操作不可用。')
+      return dropImports[operation](...args)
+    }
+    if (operation === 'execute') return mutationGate.normal(run).catch(error => {
+      const code = error?.code
+      if (code === 'library_changed' || code === 'target_missing') return { state: 'blocked' }
+      if (code === 'import_cancelled') return { state: 'skipped' }
+      if (!code || code === 'import_unknown') return { state: 'unknown' }
+      return { state: 'failed' }
+    })
+    if (operation === 'cancel') return mutationGate.normal(run, { cancellation: true })
+    return run()
+  })
+}
 const sensitiveAction = createSensitiveActions({
   trusted: event => isTrustedSender(event, mainWindow, bridgeUrl),
   generation: () => navigationGeneration,

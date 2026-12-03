@@ -1,4 +1,5 @@
 import { viewerLoader } from './viewer-loader.js'
+import { createBatchImportView } from './batch-import-view.js'
 import { createDjvuPreview, isDjvuExtension } from './djvu-preview.js'
 import { bindFileActivation } from './file-activation.js'
 import { createPreviewCoordinator } from './preview-coordinator.js'
@@ -376,11 +377,11 @@ function chooseImportFolders(initialIds) {
 function nameDisplay(parts) { const series = `${parts.seriesAbbr || ''}${parts.number || ''}`; const first = [series, parts.mainTitle].filter(Boolean).join(' '); const edition = !/^1$/.test(parts.edition || '1') ? (parts.editionLanguage === '中文' ? `第${parts.edition}版` : `${parts.edition}${[11, 12, 13].includes(Number(parts.edition) % 100) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[Number(parts.edition) % 10] || 'th')} Edition`) : ''; const prefix = [first, parts.subtitle, edition].filter(Boolean).join(' - '); return `${prefix}${parts.authors ? `${prefix ? ' _ ' : ''}${parts.authors}` : ''}${parts.extension || ''}` }
 function titleCase(value) { return value.replace(/\b([A-Za-z])([A-Za-z']*)\b/g, (_whole, first, rest) => `${first.toUpperCase()}${rest.toLowerCase()}`) }
 async function nameDialog(title, item = null, sourcePath = null, options = {}) {
-  const candidate = options.initial?.nameParts || (sourcePath ? (await window.bookManager.post('/api/name-candidate', { path: sourcePath })).nameParts : (item?.nameParts || {}))
+  const candidate = options.initial?.nameParts || (options.dropItem ? (await window.bookManager.dropCandidate(options.dropItem.batchId, options.dropItem.itemId)).nameParts : sourcePath ? (await window.bookManager.post('/api/name-candidate', { path: sourcePath })).nameParts : (item?.nameParts || {}))
   return new Promise(resolve => {
     const form = document.createElement('form'); form.className = 'form-grid name-form'; const controls = {}; const fieldErrors = {}; const keys = [['系列缩写', 'seriesAbbr'], ['编号', 'number'], ['主标题名', 'mainTitle'], ['副标题名', 'subtitle'], ['版本号', 'edition'], ['作者信息', 'authors'], ['扩展名', 'extension']]
     const importMode = options.importMode === true
-    let targetIds = options.initial?.folderIds || (importMode && selectedFolderId ? [selectedFolderId] : [])
+    let targetIds = options.initial?.folderIds || options.initialFolderIds || (importMode && selectedFolderId ? [selectedFolderId] : [])
     let dialog = null; let allowDismiss = false; let importSubmitting = false
     const importIssue = element('p', 'import-status dialog-hint span-2'); importIssue.setAttribute('role', 'alert')
     const targets = element('section', 'import-targets span-2')
@@ -427,7 +428,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
     function data() { const values = {}; keys.forEach(([, key]) => { values[key] = controls[key].value.trim() }); if (caseSelect.value === '驼峰化') { values.mainTitle = titleCase(values.mainTitle); values.subtitle = titleCase(values.subtitle) }; values.editionLanguage = languageSelect.value; return values }
     function refreshPreview() { previewName.textContent = nameDisplay(data()) || '待补全：文件名整体不能为空' }
     refreshPreview()
-    if (sourcePath && !options.initial) { metadata.textContent = '正在后台分析文件元数据…'; window.bookManager.post('/api/name-metadata', { path: sourcePath }).then(result => { metadata.textContent = result.message || (result.extracted ? '已提取文件元数据，可检查并修改。' : '未提取到可用元数据，请手动填写名称信息。'); if (result.extracted && !importSubmitting && !options.controller?.pending) keys.forEach(([, key]) => { if (!controls[key].value.trim() && result.nameParts[key]) controls[key].value = result.nameParts[key] }); refreshPreview() }).catch(value => { console.error(value); metadata.textContent = '未能分析文件内容，可手动填写名称信息。' }) }
+    if (sourcePath && !options.initial) { metadata.textContent = '正在后台分析文件元数据…'; (options.dropItem ? window.bookManager.dropMetadata(options.dropItem.batchId, options.dropItem.itemId) : window.bookManager.post('/api/name-metadata', { path: sourcePath })).then(result => { metadata.textContent = result.message || (result.extracted ? '已提取文件元数据，可检查并修改。' : '未提取到可用元数据，请手动填写名称信息。'); if (result.extracted && !importSubmitting && !options.controller?.pending) keys.forEach(([, key]) => { if (!controls[key].value.trim() && result.nameParts[key]) controls[key].value = result.nameParts[key] }); refreshPreview() }).catch(value => { console.error(value); metadata.textContent = '未能分析文件内容，可手动填写名称信息。' }) }
     function readValues() {
       const values = { nameParts: data(), note: noteInput.value.trim(), tags: tagsInput.value.split(',').map(value => value.trim()).filter(Boolean) }
       if (importMode) { values.path = sourcePath; values.folderIds = [...targetIds] }
@@ -470,7 +471,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
       }
     }
     dialog = modal(title, form, { wide: true, canDismiss: () => !importMode || !options.controller.pending || allowDismiss, onDismiss: () => resolve(null), buttons: [
-      { label: '取消', action: async close => { if (importMode && options.controller.pending) { if (!(await ask('关闭导入窗口', '导入结果尚未确认，关闭窗口不会取消后台导入。下次点击“导入文件”可继续确认。'))) return; allowDismiss = true }; resolve(null); close() } },
+      { label: '取消', action: async close => { if (importMode && options.controller.pending) { if (!(await ask('关闭导入窗口', options.dropItem ? '导入结果尚未确认，关闭窗口不会取消后台导入。请检查书库结果后再操作。' : '导入结果尚未确认，关闭窗口不会取消后台导入。下次点击“导入文件”可继续确认。'))) return; allowDismiss = true }; resolve(null); close() } },
       { label: importMode ? `导入到 ${targetIds.length} 个文件夹` : '确定', primary: true, action: submit }
     ] })
     if (importMode) lockImport(!!options.controller.pending)
@@ -630,6 +631,80 @@ async function exportFolder(folder) {
   const result = await window.bookManager.sensitiveAction('export', folder.id)
   if (result) notice({ title: '导出完成', msg: exportSuccessMessage({ ...result, folderName: result.folderName || folder.name }), errorType: 'export_complete', level: 'success' })
 }
+async function importDropped(drop) {
+  if (!libraryId || !drop?.batchId) {
+    notice({ title: '无法导入', msg: '来源不可用，请重新拖入或使用选择文件夹菜单。', errorType: 'drop_unavailable' })
+    return
+  }
+  const currentLibrary = libraryId
+  const targetId = Number.isSafeInteger(drop.folderId) ? drop.folderId : selectedFolderId
+  const items = Array.isArray(drop.items) ? drop.items : []
+  const ignored = Array.isArray(drop.ignored) ? drop.ignored : []
+  if (items.length === 1 && items[0].kind === 'file') {
+    if (ignored.length) await ask('忽略的来源', '有来源无法识别或没有可用路径，已忽略。文件夹路径不可用时，请使用“选择文件夹导入”。')
+    const item = items[0]
+    const controller = {
+      libraryId: currentLibrary, pending: null, lastRequestId: '',
+      async run(payload) {
+        let result
+        if (this.pending) result = await window.bookManager.dropStatus(drop.batchId, item.itemId)
+        else {
+          this.pending = { payload }
+          result = await window.bookManager.dropExecute(drop.batchId, item.itemId, {
+            libraryId: currentLibrary, folderIds: payload.folderIds, tags: payload.tags,
+            nameParts: payload.nameParts, note: payload.note
+          })
+        }
+        if (result.state === 'unknown' || result.state === 'blocked') throw businessError({ error_type: 'outcome_unknown', msg: '导入结果尚未确认，请确认原结果或检查书库。', level: 'warning' })
+        this.pending = null
+        if (result.state !== 'success' && result.state !== 'existing') throw businessError({ error_type: 'import_failed', msg: '未能导入，请检查来源及目标。', level: 'error' })
+        return result
+      }
+    }
+    try {
+      const completed = await nameDialog('导入文件', null, item.displayName, { importMode: true, controller, initialFolderIds: [targetId], dropItem: { batchId: drop.batchId, itemId: item.itemId } })
+      if (completed?.importResult) { await refresh(targetId); message(importSummaryText(completed.importResult)) }
+    } catch { notice({ title: '未能导入', msg: '无法读取来源或完成导入，请检查后重试。', errorType: 'drop_failed' }) }
+    finally { await window.bookManager.dropRelease(drop.batchId).catch(() => {}) }
+    return
+  }
+  const content = element('div', 'form-stack')
+  let running = false, finished = false, cancelled = false, dialog, view
+  async function cancel() {
+    if (!running) { dialog.close(); return }
+    cancelled = true
+    try { await window.bookManager.dropCancel(drop.batchId) }
+    catch { cancelled = false; view.cancelFailed() }
+  }
+  async function run({ targetId: chosen, tags }) {
+    running = true
+    try {
+      try { await readImportTree(currentLibrary) } catch { view.setBlocked(); for (const item of items) view.setItem(item.itemId, 'skipped'); return }
+      if (!findFolder(chosen)) { view.setBlocked(); for (const item of items) view.setItem(item.itemId, 'skipped'); return }
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        if (cancelled) { view.setItem(item.itemId, 'skipped'); continue }
+        view.setItem(item.itemId, 'running')
+        let result
+        try { result = await window.bookManager.dropExecute(drop.batchId, item.itemId, { libraryId: currentLibrary, folderIds: [chosen], tags: tags.split(',').map(value => value.trim()).filter(Boolean) }) }
+        catch { result = { state: 'unknown' } }
+        if (result.state === 'blocked') { view.setItem(item.itemId, 'skipped'); view.setBlocked(); cancelled = true }
+        else {
+          const state = ['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'].includes(result.state) ? result.state : 'unknown'
+          view.setItem(item.itemId, state)
+          if (state === 'unknown') cancelled = true
+        }
+      }
+    } finally {
+      running = false; finished = true; view.finish()
+      try { await refresh() } catch { message('导入结果已记录；列表刷新失败，请手动刷新。') }
+    }
+  }
+  view = createBatchImportView(content, { folders: tree, targetId, items, ignored }, { onConfirm: values => { void run(values) }, onCancel: () => { void cancel() } })
+  dialog = modal('批量导入', content, { wide: true, canDismiss: () => !running, onDismiss: () => { if (!running) void window.bookManager.dropRelease(drop.batchId).catch(() => {}) } })
+}
+window.bookManager.onDropImport(drop => { void importDropped(drop).catch(() => notice({ title: '无法导入', msg: '无法处理拖入内容，请重试或使用选择文件夹菜单。', errorType: 'drop_failed' })) })
+
 async function importFile() {
   if (!importController) { notice({ title: '书库尚未连接', msg: '请等待书库加载完成后重试。', errorType: 'library_loading' }); return }
   if (importController.restoreIssue) { error(importController.restoreIssue); return }

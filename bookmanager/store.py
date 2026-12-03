@@ -1911,6 +1911,7 @@ class LibraryStore:
         tags: Iterable[str] | str = (),
         *,
         _prepared: PreparedBlob | None = None,
+        _preserve_existing_article: bool = False,
     ) -> int:
         source_path = Path(source_path)
         if source_path.is_symlink() or not source_path.is_file():
@@ -1956,7 +1957,7 @@ class LibraryStore:
             self.release_unreferenced_blob(blob_hash)
             raise
         item_id = int(cursor.lastrowid)
-        self._ensure_article_mirror(item_id)
+        self._ensure_article_mirror(item_id, preserve_existing=_preserve_existing_article)
         return item_id
 
     def prepare_blob(self, source_path: Path) -> PreparedBlob:
@@ -2146,7 +2147,7 @@ class LibraryStore:
             self._replace_item_tags(int(cursor.lastrowid), item.tags if tags is None else tags)
         return int(cursor.lastrowid)
 
-    def _ensure_article_mirror(self, item_id: int) -> int | None:
+    def _ensure_article_mirror(self, item_id: int, *, preserve_existing: bool = False) -> int | None:
         item = self.get_item(item_id)
         if not any(tag.casefold() == "article" for tag in item.tags):
             return None
@@ -2166,7 +2167,7 @@ class LibraryStore:
         if row is not None:
             article_item_id = int(row["id"])
             article_item = self.get_item(article_item_id)
-            if not any(tag.casefold() == "article" for tag in article_item.tags):
+            if not preserve_existing and not any(tag.casefold() == "article" for tag in article_item.tags):
                 with self.transaction():
                     self._replace_item_tags(article_item_id, (*article_item.tags, "article"))
             return article_item_id
