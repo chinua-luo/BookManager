@@ -37,7 +37,8 @@ def validate_list(body):
 
 class ListModel:
     """Synthetic in-memory pagination only: no source or authorization logic."""
-    def __init__(self, batch, entries):
+    def __init__(self, batch, entries, library='lib_1'):
+        self.library = library
         self.batch = batch
         self.entries = list(entries)
         self.version = 1
@@ -50,6 +51,8 @@ class ListModel:
 
     def page(self, body):
         request = validate_list(body)
+        if request['libraryId'] != self.library:
+            raise ContractError('NOT_FOUND')
         if request['batchId'] != self.batch or request['manifestVersion'] != self.version:
             raise ContractError('MANIFEST_MISMATCH')
         offset = 0
@@ -90,7 +93,9 @@ class Stage1AListModelTests(unittest.TestCase):
         self.assertEqual(validate_list(encoded())['manifestVersion'], 1)
 
     def test_pagination_is_complete_and_cursor_rejected_on_rescan(self):
-        entries = list(range(117))
+        entries = [dict(itemId='item_1', entryId=f'entry_{i}', parentEntryId=None,
+                        kind='file', displayName=f'file_{i}.pdf', depth=0)
+                   for i in range(117)]
         model = ListModel('batch_1', entries)
         result, cursor = [], None
         while True:
@@ -102,6 +107,9 @@ class Stage1AListModelTests(unittest.TestCase):
             if cursor is None:
                 break
         self.assertEqual(result, entries)
+        self.assertEqual(set(result[0]), {'itemId', 'entryId', 'parentEntryId', 'kind', 'displayName', 'depth'})
+        with self.assertRaisesRegex(ContractError, '^NOT_FOUND$'):
+            model.page(encoded(libraryId='other'))
         first = model.page(encoded(limit=2))['nextCursor']
         with self.assertRaises(ContractError):
             model.page(encoded(cursor=first + 'x'))
