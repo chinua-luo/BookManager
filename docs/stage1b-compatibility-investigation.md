@@ -7,7 +7,7 @@
 - 现有 schema 6 含业务表、单条 undo_state 和 import_requests，见 bookmanager/store.py:90、bookmanager/store.py:781-831、bookmanager/store.py:1364-1419。undo_state 是单步撤销，原有永久触发器会失效它；不能把它当可长期保存的批次恢复日志。TEMP capture 作用于单连接，不是旧版其他连接写入的全局观察器。
 - 现有单文件导入的 pending 先单独提交，之后 Blob 发布，再在业务写事务中写 success 回执：bookmanager/importing.py:149-167、bookmanager/importing.py:183-190、bookmanager/importing.py:233-245。业务行与 success 回执在同一事务是可复用的原理，但现有接口、状态及 owner PID 语义不足以证明目录批次、跨进程 fencing 或恢复正确。
 - SQLite 外层事务使用 BEGIN IMMEDIATE（bookmanager/store.py:1342-1361）。Blob 的文件发布及表写并非单个原子提交（bookmanager/store.py:2012-2053）；清理涉及文件 unlink（bookmanager/store.py:1248-1285）。数据库锁本身不能回滚文件操作，也不能自动协调旧进程文件访问。
-- 当前程序拒绝较新 schema（bookmanager/store.py:98-102）；但 git 版本 69a6c14^ 的 bookmanager/store.py:720-727 对更高版本直接返回而非拒绝打开，已发行旧版本不会因新检查自动受约束。仅提高 user_version 不构成旧版防写屏障。
+- 69a6c14 曾加入拒绝较新 schema 的检查，但已由 3dec735 撤回（该检查可能对残留 WAL 产生物理 checkpoint）。当前 bookmanager/store.py:721-728 先对版本为 0 或不完整的 schema 执行初始化，再对仍高于当前支持版本的情况直接返回，而非拒绝打开；不能据此声称存在较新 schema 保护。已发行旧版本也不受该已撤回检查约束；仅提高 user_version 不构成防写屏障。
 
 ## 隔离实验：已观察到的事实
 
