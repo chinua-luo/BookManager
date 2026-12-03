@@ -52,8 +52,10 @@ def project_entry(entry):
     if result['kind'] not in ('file', 'directory'):
         raise ContractError('INTERNAL_ERROR')
     name = result['displayName']
-    # A display component is not a path. Conservatively reject either separator.
-    if not isinstance(name, str) or '/' in name or chr(92) in name:
+    # macOS/POSIX components cannot contain slash; backslash is a legal character.
+    # Text alone cannot distinguish a macOS filename from a Windows-style path.
+    # This synthetic model is not a Windows adapter or an authority check.
+    if not isinstance(name, str) or '/' in name:
         raise ContractError('INTERNAL_ERROR')
     depth = result['depth']
     if type(depth) is not int or depth < 0 or (depth == 0) != (parent is None):
@@ -132,11 +134,23 @@ class Stage1AListModelTests(unittest.TestCase):
         result['displayName'] = 'mutated.pdf'
         self.assertEqual(model.page(encoded())['items'][0]['displayName'], 'ordinary.pdf')
 
+    def test_macos_backslash_name_is_preserved_without_private_fields(self):
+        name = r'notes\part 1.pdf'
+        entry = dict(itemId='item_1', entryId='entry_1', parentEntryId=None,
+                     kind='file', displayName=name, depth=0,
+                     sourcePath='/private/user/notes', extra={'secret': '/private/other'})
+        projected = ListModel('batch_1', [entry]).page(encoded())['items'][0]
+        self.assertEqual(projected['displayName'], name)
+        self.assertEqual(set(projected), set(ENTRY_FIELDS))
+        self.assertNotIn('/private/', json.dumps(projected))
+        # This is also a legal macOS component; Windows path parsing is out of scope.
+        entry['displayName'] = r'C:\Users\user\book.pdf'
+        self.assertEqual(ListModel('batch_1', [entry]).page(encoded())['items'][0]['displayName'], entry['displayName'])
+
     def test_projection_rejects_paths_and_nested_known_values(self):
         original = dict(itemId='item_1', entryId='entry_1', parentEntryId=None,
                         kind='file', displayName='ordinary.pdf', depth=0)
         for field, value in (('displayName', '/private/user/book.pdf'),
-                             ('displayName', r'C:\Users\user\book.pdf'),
                              ('displayName', {'nested': '/private/user/book.pdf'}),
                              ('itemId', {'id': 'item_1'}),
                              ('kind', {'kind': 'file'}),
