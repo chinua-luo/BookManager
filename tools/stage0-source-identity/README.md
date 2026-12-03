@@ -23,7 +23,7 @@ bash tools/stage0-source-identity/run.sh directory
 
 这是当前两轮特定样本中“收到引用后至首次打开前路径替换”的局部结果。它不证明拖动开始前或窗口进入前的身份绑定、引用由谁何时建立、所有卷或来源表现，也不验证页面 IPC、授权、长生命周期或崩溃；预持 fd 是测试对照，不是生产凭据。样本解析可能影响时序，类型列表不等于原始字节。阶段 0 仍未签收。
 
-## 更早的拖动中对照（新模式尚未实际桌面验证）
+## 拖动中对照
 
 ```bash
 bash tools/stage0-source-identity/run.sh file during-drag
@@ -32,6 +32,21 @@ bash tools/stage0-source-identity/run.sh directory during-drag
 
 两轮各自等待 `ready` 后，用 Finder 抓住该轮专用 `source` 拖入蓝色区域，**保持鼠标按住**，观察 `drag-entered-before-injection` 及 `injection-completed-before-reference-open` 后再松开；保留脱敏结果和实际操作。如果 Finder 取消拖动、窗口未收到回调、没有注入或松开后无结果，记录未完成。首次进入即对专用样本注入，即使随后取消拖动也不会恢复；关闭并重新运行取得新样本，勿拖入其他文件。收到引用后仅允许其解析到此轮原样本或替代样本，然后直接以引用打开并分别记录身份；不接受其他来源路径、不回退路径。
 
-此注入发生在 `draggingEntered` 内、实验首次读取 pasteboard 前以及用户松手之前；Finder、系统或框架可能已提前接触或建立引用，不能据此确定建立时刻，也不覆盖进入窗口之前的替换。执行时务必保持原有沙箱与隔离；真实结果未观察之前不能声称该模式通过。
+此注入发生在 `draggingEntered` 内、实验首次读取 pasteboard 前以及用户松手之前；Finder、系统或框架可能已提前接触或建立引用，不能据此确定建立时刻，也不覆盖进入窗口之前的替换。执行时务必保持原有沙箱与隔离。
+
+2026-12-03（UTC+08:00）用户提供 Finder 的 `file` 与 `directory` 两轮日志：均出现 `drag-entered-before-injection`、`injection-completed-before-reference-open` 且 `replacement_differs=true`；随后 `reference-opened`，`received_is_reference=true`、`pasteboard_file_url_type=true`，打开对象匹配预持参照而非替代对象，子进程退出 0、读取 `original` 且身份匹配。记录仅依据用户提供的日志，并非记录者自行观察；未保存临时绝对路径。源码中注入发生在 `draggingEntered`，而 URL 获取发生在后续 `performDragOperation`；此观察只适用于用户所测来源和样本，不证明真实 IPC、产品授权、跨卷、引用建立时点或阶段 0 通过。
+
+## 窗口外拖动后替换（新实验尚未桌面验证）
+
+下一项优先验证：用户报告开始拖动之后、该原生视图首次观察到进入之前替换；对文件和目录分别进行。每轮只能拖入本轮 `ready` 输出的专用 `source`：
+
+```bash
+bash tools/stage0-source-identity/run.sh file before-enter
+bash tools/stage0-source-identity/run.sh directory before-enter
+```
+
+`ready` 和 `timer-armed` 后，尽快在 Finder 开始拖动样本，持续按住鼠标且指针保持在窗口外；约 60 秒后，等 `pre-entry-injection-completed` 且 `replacement_differs=true`，再拖入窗口并松手。须由用户明确报告替换前已经开始拖动且一直按住；程序无法自行证明这点。如出现 `entered-too-early`，该轮停止且定时器取消，须关闭重启；未能先开始拖动、拖动取消、无注入/结果或其他异常均记未完成。计时可能因 GUI 事件循环推迟，绝不靠提前松手制造通过。
+
+此模式只在本进程新建的私有临时样本上注入，不允许用户指定任意路径；结束时样本不自动清理。即使所测原对象仍被引用打开，也不能证明系统在拖动开始之前或之后何时建立引用，不能外推所有来源，且不覆盖真实 IPC。先前独立 AppKit 目录的窗口外替换有用户报告的局部结果；这里是 Electron 文件和目录的新时序，尚待人工验证。
 
 自动自检：`node --test tools/stage0-source-identity/test.cjs`。测试覆盖两种样本的隔离替换、参照 fd 的工作进程继承、无效种类/变更样本/已存在目标拒绝、启动参数和扩展编译，不涉及真实 Finder、实际授权或 GUI。
