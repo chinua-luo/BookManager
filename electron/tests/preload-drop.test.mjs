@@ -8,8 +8,8 @@ function harness () {
   const node = id => ({ dataset: id ? { folderId: String(id) } : {}, classList: { values: new Set(), add(x) { this.values.add(x) }, remove(x) { this.values.delete(x) }, contains(x) { return this.values.has(x) } } })
   const current = node(1), second = node(2), third = node(3), panel = node()
   const state = { current, modal: false, reject: false }
-  const element = (folder = null, excluded = false, workspace = true) => ({ closest(selector) {
-    if (selector.startsWith('input')) return excluded ? this : null
+  const element = (folder = null, excluded = false, workspace = true, preview = false) => ({ closest(selector) {
+    if (selector.startsWith('input')) return excluded || (preview && selector.includes('.preview-panel')) ? this : null
     if (selector === '.workspace') return workspace ? this : null
     return folder
   } })
@@ -47,6 +47,16 @@ test('controls, modal, nonworkspace and non-file drag never highlight or registe
   h.emit('dragover', h.element(null, true)); h.emit('drop', h.element(null, true)); assert.equal(h.calls.length, 0)
   h.state.modal = true; h.emit('dragover', h.element()); h.emit('drop', h.element()); assert.equal(h.calls.length, 0); assert.equal(active(h.current), false)
   h.state.modal = false; h.emit('drop', h.element(null, false, false)); assert.equal(h.calls.length, 0)
+})
+
+test('preview panel and descendants clear highlight and never register drops', async () => {
+  const h = harness()
+  for (const target of [h.element(null, false, true, true), h.element(h.second, false, true, true)]) {
+    h.emit('dragover', h.element()); assert.ok(active(h.current)); assert.ok(active(h.panel))
+    h.emit('dragenter', target); assert.equal(active(h.current), false); assert.equal(active(h.panel), false); assert.equal(active(h.second), false)
+    h.emit('dragover', target); h.emit('drop', target); await new Promise(setImmediate)
+    assert.equal(h.calls.length, 0); assert.equal(h.callbacks.length, 0)
+  }
 })
 
 test('registration failure clears highlighting and reports only safe invalid outcome', async () => {
