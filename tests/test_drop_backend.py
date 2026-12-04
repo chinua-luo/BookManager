@@ -38,9 +38,58 @@ class DropBackendTests(unittest.TestCase):
         self.assertEqual(result['stats']['created'], 1)
         self.assertEqual(import_file(store, self.source, [target], self.parts, 'new', ['article'], 'drag-1',
                                      preserve_existing_article=True), result)
-        # All import paths preserve existing Articles metadata.
+        # The ordinary file button retains its historic article-tag update.
         import_file(store, self.source, [target], self.parts, 'new', ['article'], 'old-button')
-        self.assertEqual(store.get_item(original).tags, before.tags)
+        self.assertIn('article', store.get_item(original).tags)
+
+    def test_article_tag_semantics_for_new_and_existing_targets_and_replay(self):
+        for preserve in (False, True):
+            for existing_target in (False, True):
+                with self.subTest(preserve=preserve, existing_target=existing_target):
+                    home = self.root / f'case-{preserve}-{existing_target}'
+                    store = LibraryStore(home, run_maintenance=False)
+                    try:
+                        articles = store.create_folder(1, 'Articles')
+                        target = store.create_folder(1, 'Target')
+                        original = store.add_local_file(self.source, articles, self.parts, 'old note', ['old'])
+                        before = store.get_item(original)
+                        if existing_target:
+                            store.add_local_file(self.source, target, self.parts, 'target note', ['target'])
+                        result = import_file(store, self.source, [target], self.parts, 'new note', ['article'], 'request-1', preserve_existing_article=preserve)
+                        after = store.get_item(original)
+                        self.assertEqual((after.display_name, after.note), (before.display_name, before.note))
+                        self.assertEqual('article' in after.tags, not preserve)
+                        self.assertIn('old', after.tags)
+                        self.assertEqual(result['stats']['existing'], int(existing_target))
+                        self.assertEqual(result['stats']['created'], int(not existing_target))
+                        before_replay = store.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0]
+                        replay = import_file(store, self.source, [target], self.parts, 'new note', ['article'], 'request-1', preserve_existing_article=preserve)
+                        self.assertEqual(replay, result)
+                        self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0], before_replay)
+                        self.assertEqual(store.get_item(original).tags, after.tags)
+                    finally:
+                        store.close()
+
+    def test_directory_button_and_drag_restore_article_tag(self):
+        source = self.root / 'incoming'
+        source.mkdir()
+        (source / 'same.txt').write_text('same content')
+        handler = object.__new__(BridgeRequestHandler)
+        for drop in (False, True):
+            with self.subTest(drop=drop):
+                store = LibraryStore(self.root / f'directory-{drop}', run_maintenance=False)
+                try:
+                    articles = store.create_folder(1, 'Articles')
+                    original = store.add_local_file(self.source, articles, self.parts, 'old note', ['old'])
+                    before = store.get_item(original)
+                    _, _, count, errors = handler._import_folder_tree(store, source, 1, ('article',), skip_empty_branches=drop)
+                    after = store.get_item(original)
+                    self.assertEqual((count, errors), (1, []))
+                    self.assertEqual((after.display_name, after.note), (before.display_name, before.note))
+                    self.assertIn('article', after.tags)
+                    self.assertIn('old', after.tags)
+                finally:
+                    store.close()
 
     def test_cancelled_directory_may_leave_articles_side_effect(self):
         source = self.root / 'incoming'
@@ -151,7 +200,9 @@ class DropBackendTests(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(errors, [{'components': ['b.txt'], 'reason': 'read_error'}])
         after = store.get_item(original)
-        self.assertEqual((after.display_name, after.note, after.tags), (before.display_name, before.note, before.tags))
+        self.assertEqual((after.display_name, after.note), (before.display_name, before.note))
+        self.assertIn('article', after.tags)
+        self.assertIn('old', after.tags)
 
     def test_all_files_fail_at_write_removes_only_new_empty_tree(self):
         source = self.root / 'incoming'

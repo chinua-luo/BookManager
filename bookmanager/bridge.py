@@ -1020,8 +1020,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                         report(source, 'invalid_document')
                         continue
                     try:
-                        store.add_local_file(source, target_id, infer_structured_file_name(source.name), tags=tags,
-                                             _preserve_existing_article=True)
+                        store.add_local_file(source, target_id, infer_structured_file_name(source.name), tags=tags)
                         file_count += 1
                     except OSError as exc:
                         record_exception('import.file_skipped', exc, source_name=source.name)

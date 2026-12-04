@@ -208,7 +208,7 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 # this same transaction; later targets reuse any auto-created item.
                 if document_id is None or not created:
                     item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared,
-                                                   _preserve_existing_article=True)
+                                                   _preserve_existing_article=preserve_existing_article)
                     document_id = store.get_item(item_id).document_id
                 else:
                     item_id = store.mirror_item(created[0], folder_id, parts, note, tags)
@@ -225,6 +225,8 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 previous = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (article_folder, document_id)).fetchone()
                 if previous:
                     auto_id = int(previous['id'])
+                    if not preserve_existing_article and not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
+                        store._replace_item_tags(auto_id, (*store.get_item(auto_id).tags, 'article'))
                 else:
                     auto_id = store.mirror_item((created + existing)[0], article_folder, parts, note, tags)
                 if article_folder not in folder_ids:
