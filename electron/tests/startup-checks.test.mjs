@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, mkdir, writeFile, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, symlink } from 'node:fs/promises'
 import { checkFrontend, startupFailure } from '../startup-checks.mjs'
 import { frontendSourceDigest, writeFrontendManifest } from '../frontend-freshness.mjs'
 import { createMainLogger } from '../diagnostics.mjs'
@@ -39,7 +39,7 @@ test('freshness gate blocks missing, changed source and changed build before loa
   const root = await fixture(t), project = await mkdtemp(path.join(os.tmpdir(), 'bookmanager-source-'))
   t.after(() => rm(project, {recursive:true,force:true}))
   await mkdir(path.join(project,'src')); await writeFile(path.join(project,'src/main.js'),'source')
-  await writeFile(path.join(project,'main.mjs'),'main'); await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock')
+  await writeFile(path.join(project,'main.mjs'),'main'); await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock'); await writeFile(path.join(project,'pnpm-workspace.yaml'),'workspace')
   const stale = error => notificationFromError(error).errorType === 'frontend_stale' && /npm --prefix electron run build/.test(notificationFromError(error).msg)
   await assert.rejects(checkFrontend(root,project), stale)
   writeFrontendManifest(project,root,frontendSourceDigest(project)); await checkFrontend(root,project)
@@ -54,10 +54,40 @@ test('build rejects source changes during build and does not certify stale outpu
   const root=await fixture(t), project=await mkdtemp(path.join(os.tmpdir(),'bookmanager-source-'))
   t.after(()=>rm(project,{recursive:true,force:true}))
   await mkdir(path.join(project,'src')); await writeFile(path.join(project,'src/main.js'),'one')
-  await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock')
+  await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock'); await writeFile(path.join(project,'pnpm-workspace.yaml'),'workspace')
   const before=frontendSourceDigest(project); await writeFile(path.join(project,'src/main.js'),'two')
   assert.throws(()=>writeFrontendManifest(project,root,before),/sources changed/)
   await assert.rejects(checkFrontend(root,project),error=>notificationFromError(error).errorType==='frontend_stale')
+})
+
+test('workspace and bounded installed metadata invalidate a stable manifest', async t => {
+  const output=await fixture(t), project=await mkdtemp(path.join(os.tmpdir(),'bm-dependencies-'))
+  t.after(()=>rm(project,{recursive:true,force:true}))
+  const write=(name,text)=>writeFile(path.join(project,name),text)
+  await mkdir(path.join(project,'src')); await write('src/main.js','source')
+  await write('package.json',JSON.stringify({dependencies:{example:'1.0.0'}})); await write('pnpm-lock.yaml','lock'); await write('pnpm-workspace.yaml','workspace')
+  await mkdir(path.join(project,'node_modules/.pnpm/example@1/node_modules/example'),{recursive:true})
+  await write('node_modules/.pnpm/example@1/node_modules/example/package.json','{"version":"1"}')
+  await symlink('.pnpm/example@1/node_modules/example',path.join(project,'node_modules/example'))
+  await write('node_modules/.modules.yaml','metadata'); await write('node_modules/.pnpm/lock.yaml','installed')
+  const stamp=()=>writeFrontendManifest(project,output,frontendSourceDigest(project))
+  const stale=err=>notificationFromError(err).errorType==='frontend_stale'
+  stamp(); const initial=await readFile(path.join(output,'bookmanager-build.json'),'utf8'); stamp()
+  assert.equal(await readFile(path.join(output,'bookmanager-build.json'),'utf8'),initial); await checkFrontend(output,project)
+  for (const [file,value] of [['pnpm-workspace.yaml','changed'],['node_modules/.modules.yaml','updated'],['node_modules/.pnpm/lock.yaml','updated'],['node_modules/.pnpm/example@1/node_modules/example/package.json','{"version":"2"}']]) {
+    await write(file,value); await assert.rejects(checkFrontend(output,project),stale); stamp(); await checkFrontend(output,project)
+  }
+  await rm(path.join(project,'node_modules/example')); await assert.rejects(checkFrontend(output,project),stale)
+})
+
+test('dependency symlink outside installed tree fails closed', async t => {
+  const output=await fixture(t), project=await mkdtemp(path.join(os.tmpdir(),'bm-dependencies-')), external=await mkdtemp(path.join(os.tmpdir(),'bm-external-'))
+  t.after(()=>Promise.all([rm(project,{recursive:true,force:true}),rm(external,{recursive:true,force:true})]))
+  await mkdir(path.join(project,'src')); await mkdir(path.join(project,'node_modules'))
+  for (const [file,data] of [['src/main.js','source'],['package.json',JSON.stringify({dependencies:{example:'1'}})],['pnpm-lock.yaml','lock'],['pnpm-workspace.yaml','workspace']]) await writeFile(path.join(project,file),data)
+  await writeFile(path.join(external,'package.json'),'{}'); await symlink(external,path.join(project,'node_modules/example'))
+  assert.throws(()=>frontendSourceDigest(project),/outside node_modules/)
+  await assert.rejects(checkFrontend(output,project),err=>notificationFromError(err).errorType==='frontend_stale')
 })
 
 test('production freshness gate stops before backend and reaches native fatal dialog', async () => {
