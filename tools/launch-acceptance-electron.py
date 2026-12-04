@@ -82,7 +82,12 @@ def main() -> None:
         executable = resolve_offline_electron(Path(sys.argv[1]), dict(os.environ))
     except (AcceptanceLaunchError, OSError) as error:
         raise SystemExit(str(error)) from None
-    os.execv(str(executable), [str(executable), str(Path(sys.argv[1]).resolve() / 'electron')])
+    child_env = dict(os.environ)
+    # Never let the Node/Electron loader inherit external resolution or coverage paths.
+    for name in ('NODE_PATH', 'NODE_OPTIONS', 'NODE_COMPILE_CACHE', 'NODE_V8_COVERAGE'):
+        child_env.pop(name, None)
+    child_env['HOME'] = str(Path(child_env['BOOKMANAGER_ACCEPTANCE_USER_DATA']).resolve(strict=True))
+    os.execve(str(executable), [str(executable), str(Path(sys.argv[1]).resolve() / 'electron')], child_env)
 
 
 if __name__ == '__main__':
