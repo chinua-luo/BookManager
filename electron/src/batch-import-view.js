@@ -88,7 +88,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     for (const entry of entries) counts[entry.state]++
     summary.textContent = '成功 ' + counts.success + '，已有 ' + counts.existing + '，失败 ' + counts.failed + '，跳过 ' + (counts.skipped + ignored.length) + '，部分完成 ' + counts.partial + '，结果未知 ' + counts.unknown + '。'
     list.replaceChildren(...entries.map(entry => {
-      const label = entry.reason === 'empty_folder' ? '已跳过：文件夹内没有可导入文件；如需导入，请先添加文件。' : entry.reason === 'unsupported_format' ? '失败：不支持的文件格式。' : LABELS[entry.state]
+      const label = entry.reason === 'empty_folder' ? '已跳过：文件夹内没有可导入文件；如需导入，请先添加文件。' : entry.reason === 'unsupported_format' ? '失败：不支持的文件格式。' : entry.reason === 'no_files_imported' ? '失败：没有成功导入文件；可能仍有残留，请检查书库。' : LABELS[entry.state]
       const item = node('li', entry.name + '：' + label)
       const lines = importErrorLines(entry.errors)
       if (lines.length) { const details = node('ul'); for (const line of lines) details.append(node('li', line)); item.append(details) }
@@ -99,7 +99,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     confirm.disabled = submitted || finished || blocked || !entries.length || !target
     select.disabled = submitted || finished; tags.disabled = submitted || finished
     if (blocked) notice.textContent = sideEffects ? '书库或目标文件夹已变化，请重新开始。已成功的项目会保留；article 标签可能在其他位置创建或更新 Articles 镜像，请检查书库。' : '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
-    else if (finished) notice.textContent = sideEffects ? '导入已结束。article 标签可能在其他位置创建或更新 Articles 镜像；部分完成或取消的文件夹也可能有残留，请检查书库。' : '导入已结束。已成功的项目会保留；部分完成或取消的文件夹可能仍有残留或其他位置的变动，请检查书库。'
+    else if (finished) notice.textContent = sideEffects ? '导入已结束。article 标签可能在其他位置创建或更新 Articles 镜像；失败、部分完成或取消的文件夹也可能有残留，请检查书库。' : '导入已结束。已成功的项目会保留；失败、部分完成或取消的文件夹可能仍有残留或其他位置的变动，请检查书库。'
     else if (cancelRequested) notice.textContent = '正在取消；已成功的项目会保留。'
     else if (cancelFailed) notice.textContent = '取消请求未能完成，可再次尝试；已成功的项目会保留。'
     else if (submitted) notice.textContent = '逐项导入中；失败或已有项目不会阻止后续项目。'
@@ -127,7 +127,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     setItem(itemId, state, reason, errors) {
       const entry = entries.find(item => item.id === itemId)
       if (!entry || !Object.hasOwn(LABELS, state) || finished || TERMINAL.has(entry.state)) return false
-      entry.state = state; entry.reason = (state === 'skipped' && reason === 'empty_folder') || (state === 'failed' && reason === 'unsupported_format') ? reason : null; entry.errors = errors; render(); return true
+      entry.state = state; entry.reason = (state === 'skipped' && reason === 'empty_folder') || (state === 'failed' && ['unsupported_format', 'no_files_imported'].includes(reason)) ? reason : null; entry.errors = errors; render(); return true
     },
     finish() { if (entries.some(entry => entry.state === 'running')) return false; finished = true; render(); return true },
     cancelFailed() { if (!finished && cancelRequested) { cancelRequested = false; cancelFailed = true; render() } },

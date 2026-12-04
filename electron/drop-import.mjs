@@ -71,7 +71,13 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
         try {
           const result = await post('/api/import/folder', { path: item.path, folderId: input.folderIds[0], libraryId: input.libraryId, tags: input.tags, jobId: requestId })
           const errors = safeImportErrors(result.errors)
-          if (errors.length) return { state: 'partial', errors }
+          if (errors.length) {
+            // A zero file count is a confirmed outcome, not proof that no
+            // other changes or residual folders remain. Older responses without
+            // a reliable count remain conservatively partial.
+            if (result.fileCount === 0) return { state: 'failed', reason: 'no_files_imported', errors }
+            return { state: 'partial', errors }
+          }
           if (result.skippedEmpty === true) return { state: 'skipped', reason: 'empty_folder' }
           return { state: 'success' }
         } catch (error) {

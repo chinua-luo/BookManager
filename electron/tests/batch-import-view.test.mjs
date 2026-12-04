@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createBatchImportView, showIgnoredSources, settleBatchImport } from '../src/batch-import-view.js'
 import { readFileSync } from 'node:fs'
+import { createDropImports } from '../drop-import.mjs'
 
 class Node {
   constructor(tag, doc) { this.tag = tag; this.ownerDocument = doc; this.children = []; this.listeners = {}; this.value = ''; this.textContent = ''; this.disabled = false; this.attributes = {}; this.classList = { values: new Set(), toggle(name, force) { if (force) this.values.add(name); else this.values.delete(name) }, contains(name) { return this.values.has(name) } } }
@@ -220,6 +221,30 @@ test('production batch explains confirmed empty folder without treating cancel s
   await h.importDropped({...source(), batchId:'batch', folderId:2, ignored:[]}); h.root.find('form').listeners.submit({preventDefault(){}}); await tick()
   assert.equal(h.closed, 0); assert.match(h.root.allText(), /没有可导入文件/); assert.equal((h.root.allText().match(/没有可导入文件/g) || []).length, 1)
   assert.match(h.root.allText(), /成功 0，已有 0/); assert.equal(h.root.find('form').classList.contains('batch-finished'), true)
+})
+
+test('real folder executor and view distinguish rejection, mixed, empty and residuals', async () => {
+  const error = {components:['book.xyz'],reason:'unsupported_format'}
+  const cases = [
+    {dto:{folderId:null,folderCount:0,fileCount:0,errors:[error]}, state:'failed', label:/失败：没有成功导入文件/, count:/失败 1/},
+    {dto:{folderId:7,folderCount:1,fileCount:1,errors:[error]}, state:'partial', label:/目录：部分完成/, count:/部分完成 1/},
+    {dto:{folderId:null,folderCount:0,fileCount:0,errors:[],skippedEmpty:true}, state:'skipped', label:/已跳过：文件夹内没有可导入文件/, count:/跳过 1/},
+    {dto:{folderId:7,folderCount:1,fileCount:0,errors:[error]}, state:'failed', label:/可能仍有残留/, count:/失败 1/},
+    {dto:{errors:[error]}, state:'partial', label:/目录：部分完成/, count:/部分完成 1/},
+    {dto:{fileCount:'0',errors:[error]}, state:'partial', label:/目录：部分完成/, count:/部分完成 1/},
+    {exception:'cleanup_failed', state:'unknown', label:/结果未知/, count:/结果未知 1/},
+    {exception:'import_cancelled', state:'partial', label:/目录：部分完成/, count:/部分完成 1/},
+    {exception:'import_unknown', state:'unknown', label:/结果未知/, count:/结果未知 1/}
+  ]
+  for (const c of cases) {
+    const api = createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>({libraryId:'lib',folders:[{id:2}]}),post:async()=>{if(c.exception)throw Object.assign(new Error('/secret'),{code:c.exception});return c.dto}})
+    const batch = await api.register([{kind:'file',path:'/private/目录'}]); const item=batch.items[0]
+    const h=setup({folders:[{id:2,name:'目标'}],targetId:2,items:[item],ignored:[]}); submit(h); h.view.setItem(item.itemId,'running')
+    let result; try { result=await api.execute(batch.batchId,item.itemId,{libraryId:'lib',folderIds:[2],tags:[]}) } catch { result={state:'unknown'} }
+    assert.equal(result.state,c.state); h.view.setItem(item.itemId,result.state,result.reason,result.errors); h.view.finish()
+    const text=h.root.allText(); assert.match(text,c.label); assert.match(text,c.count); assert.match(text,/可能.*残留/); assert.doesNotMatch(text,/\/private|\/secret/); assert.equal(h.view.completionText(),null)
+    if (c.dto?.errors?.length) assert.match(text,/book.xyz：不支持的文件格式/)
+  }
 })
 
 test('production refresh ignores tree completion after its batch deadline', async () => {
