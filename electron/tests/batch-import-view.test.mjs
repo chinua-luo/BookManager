@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createBatchImportView, showIgnoredSources } from '../src/batch-import-view.js'
+import { createBatchImportView, showIgnoredSources, settleBatchImport } from '../src/batch-import-view.js'
 import { readFileSync } from 'node:fs'
 
 class Node {
@@ -142,4 +142,41 @@ test('display names and ignored reasons never echo path or raw exception', () =>
 test('completed partial warns about possible side effects outside the folder', () => {
   const h=setup(); submit(h); h.view.setItem('a','partial'); h.view.setItem('b','skipped'); h.view.finish()
   assert.match(h.root.allText(), /可能仍有残留或其他位置的变动/)
+})
+
+test('only clean success and existing close after refresh and report once', async () => {
+  for (const states of [['success', 'success'], ['existing', 'existing'], ['success', 'existing']]) {
+    const h = setup({...source(), ignored: []}); submit(h)
+    h.view.setItem('a', states[0]); h.view.setItem('b', states[1])
+    const events = []
+    await settleBatchImport({view:h.view, refresh:async () => { events.push('refresh'); return true }, endRunning:() => events.push('end'), cancelled:() => false, close:() => events.push('close-release'), notify:text => events.push(text)})
+    assert.deepEqual(events.slice(0,3), ['refresh','end','close-release'])
+    assert.match(events[3], /批量导入完成：成功 [012]，已有 [012]/)
+  }
+})
+test('unclean outcomes, cancellation, ignored and side effects remain visible', async () => {
+  for (const condition of ['failed','partial','unknown','skipped','pending','ignored','cancelled','cancel-failed','blocked','article']) {
+    const h = setup({...source(), ignored: condition === 'ignored' ? [{reason:'invalid'}] : []}); submit(h)
+    h.view.setItem('a','success')
+    if (!['pending'].includes(condition)) h.view.setItem('b', ['failed','partial','unknown','skipped'].includes(condition) ? condition : 'existing')
+    if (condition === 'cancelled' || condition === 'cancel-failed') { h.cancel.listeners.click(); if (condition === 'cancel-failed') h.view.cancelFailed() }
+    if (condition === 'blocked') h.view.setBlocked()
+    if (condition === 'article') h.view.setSideEffects()
+    let closed = 0, messages = []
+    await settleBatchImport({view:h.view, refresh:async () => true, endRunning:() => {}, cancelled:() => condition === 'cancelled', close:() => closed++, notify:text => messages.push(text)})
+    assert.equal(closed, 0, condition); assert.equal(messages.length, 0, condition)
+    if (condition === 'article') assert.match(h.root.allText(), /其他位置.*Articles/)
+  }
+})
+test('refresh failure retains dialog, never exposes error, and reports refresh issue', async () => {
+  for (const refresh of [async () => false, async () => { throw new Error('/private') }]) {
+    const h = setup({...source(), ignored: []}); submit(h); h.view.setItem('a','success'); h.view.setItem('b','existing')
+    const events = []
+    await settleBatchImport({view:h.view, refresh, endRunning:() => events.push('end'), cancelled:() => false, close:() => events.push('close'), notify:text => events.push(text)})
+    assert.equal(events.length, 2); assert.equal(events[0], 'end'); assert.match(events[1], /刷新失败/); assert.doesNotMatch(events[1], /private/); assert.match(h.root.allText(), /文件.pdf：成功/)
+  }
+})
+test('unexpected interruption preserves success and marks running unknown', () => {
+  const h=setup({...source(), ignored: []}); submit(h); h.view.setItem('a','success'); h.view.setItem('b','running'); h.view.markUncertain(); h.view.finish()
+  assert.match(h.root.allText(), /文件.pdf：成功/); assert.match(h.root.allText(), /结果未知/); assert.equal(h.view.completionText(), null)
 })

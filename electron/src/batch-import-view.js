@@ -17,6 +17,17 @@ export async function showIgnoredSources(ignored, ask) {
   if (ignored.length) await ask('忽略的来源', ignored.map(ignoredSourceText).join('；'))
 }
 
+// Keep the dialog available until refresh and the result are both known.
+export async function settleBatchImport({ view, refresh, endRunning, cancelled, close, notify }) {
+  let refreshed = false
+  try { refreshed = (await refresh()) === true } catch {}
+  endRunning()
+  view.finish()
+  if (!refreshed) { notify('导入结果已记录；列表刷新失败，请手动刷新。'); return }
+  const text = view.completionText()
+  if (text && !cancelled()) { close(); notify(text) }
+}
+
 function safeName(value, index) {
   return typeof value === 'string' && value && !/[\/\x00-\x1f\x7f]/.test(value) && !/^(?:[a-zA-Z]:|\\\\)/.test(value) && value !== '.' && value !== '..' && value.length <= 255 ? value : '项目 ' + (index + 1)
 }
@@ -39,7 +50,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
   const targets = folderTargets(tree, ids)
   const entries = items.map((item, index) => ({ id: item.itemId, name: safeName(item.displayName, index), state: 'pending' }))
   if (new Set(entries.map(item => item.id)).size !== entries.length) throw new Error('Duplicate item id')
-  let submitted = false, finished = false, cancelRequested = false, cancelFailed = false, blocked = false
+  let submitted = false, finished = false, cancelRequested = false, cancelFailed = false, blocked = false, sideEffects = false
   const form = node('form', null, 'form-stack')
   const targetLabel = node('label', '共同目标文件夹')
   const select = node('select', null, 'dialog-select'); select.setAttribute('aria-label', '共同目标文件夹')
@@ -75,8 +86,8 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     const target = targets.find(item => String(item.id) === select.value && !item.missing)
     confirm.disabled = submitted || finished || blocked || !entries.length || !target
     select.disabled = submitted || finished; tags.disabled = submitted || finished
-    if (blocked) notice.textContent = '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
-    else if (finished) notice.textContent = '导入已结束。已成功的项目会保留；部分完成或取消的文件夹可能仍有残留或其他位置的变动，请检查书库。'
+    if (blocked) notice.textContent = sideEffects ? '书库或目标文件夹已变化，请重新开始。已成功的项目会保留；article 标签可能在其他位置创建或更新 Articles 镜像，请检查书库。' : '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
+    else if (finished) notice.textContent = sideEffects ? '导入已结束。article 标签可能在其他位置创建或更新 Articles 镜像；部分完成或取消的文件夹也可能有残留，请检查书库。' : '导入已结束。已成功的项目会保留；部分完成或取消的文件夹可能仍有残留或其他位置的变动，请检查书库。'
     else if (cancelRequested) notice.textContent = '正在取消；已成功的项目会保留。'
     else if (cancelFailed) notice.textContent = '取消请求未能完成，可再次尝试；已成功的项目会保留。'
     else if (submitted) notice.textContent = '逐项导入中；失败或已有项目不会阻止后续项目。'
@@ -107,6 +118,13 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     },
     finish() { if (entries.some(entry => entry.state === 'running')) return false; finished = true; render(); return true },
     cancelFailed() { if (!finished && cancelRequested) { cancelRequested = false; cancelFailed = true; render() } },
-    setBlocked() { blocked = true; render() }
+    setBlocked() { blocked = true; render() },
+    setSideEffects() { sideEffects = true; render() },
+    markUncertain() { for (const entry of entries) { if (entry.state === 'running') entry.state = 'unknown'; else if (entry.state === 'pending') entry.state = 'skipped' } render() },
+    completionText() {
+      if (!submitted || !finished || blocked || sideEffects || cancelRequested || cancelFailed || ignored.length || !entries.length || entries.some(entry => !['success', 'existing'].includes(entry.state))) return null
+      const successes = entries.filter(entry => entry.state === 'success').length
+      return `批量导入完成：成功 ${successes}，已有 ${entries.length - successes}。`
+    }
   }
 }

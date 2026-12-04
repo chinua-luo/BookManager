@@ -1,5 +1,5 @@
 import { viewerLoader } from './viewer-loader.js'
-import { createBatchImportView, showIgnoredSources } from './batch-import-view.js'
+import { createBatchImportView, showIgnoredSources, settleBatchImport } from './batch-import-view.js'
 import { createDropFileController } from './drop-file-controller.js'
 import { createDjvuPreview, isDjvuExtension } from './djvu-preview.js'
 import { bindFileActivation } from './file-activation.js'
@@ -662,6 +662,8 @@ async function importDropped(drop) {
   }
   async function run({ targetId: chosen, tags }) {
     running = true
+    // The folder API does not report automatic Articles mirrors; retain the warning.
+    if (tags.split(',').some(tag => tag.trim().toLowerCase() === 'article')) view.setSideEffects()
     try {
       try { await readImportTree(currentLibrary) } catch { view.setBlocked(); for (const item of items) view.setItem(item.itemId, 'skipped'); return }
       if (!findFolder(chosen)) { view.setBlocked(); for (const item of items) view.setItem(item.itemId, 'skipped'); return }
@@ -672,16 +674,18 @@ async function importDropped(drop) {
         let result
         try { result = await window.bookManager.dropExecute(drop.batchId, item.itemId, { libraryId: currentLibrary, folderIds: [chosen], tags: tags.split(',').map(value => value.trim()).filter(Boolean) }) }
         catch { result = { state: 'unknown' } }
-        if (result.state === 'blocked') { view.setItem(item.itemId, 'skipped'); view.setBlocked(); cancelled = true }
+        if (result?.automatic?.length || result?.stats?.automatic > 0) view.setSideEffects()
+        if (result?.state === 'blocked') { view.setItem(item.itemId, 'skipped'); view.setBlocked(); cancelled = true }
         else {
-          const state = ['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'].includes(result.state) ? result.state : 'unknown'
+          const state = ['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'].includes(result?.state) ? result.state : 'unknown'
           view.setItem(item.itemId, state)
           if (state === 'unknown') cancelled = true
         }
       }
+    } catch {
+      view.markUncertain()
     } finally {
-      running = false; finished = true; view.finish()
-      try { await refresh() } catch { message('导入结果已记录；列表刷新失败，请手动刷新。') }
+      await settleBatchImport({ view, refresh, endRunning: () => { running = false; finished = true }, cancelled: () => cancelled, close: () => dialog.close(), notify: message })
     }
   }
   view = createBatchImportView(content, { folders: tree, targetId, items, ignored }, { onConfirm: values => { void run(values) }, onCancel: () => { void cancel() } })
