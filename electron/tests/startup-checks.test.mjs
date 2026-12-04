@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm } from 'node:fs/promises'
 import { checkFrontend, startupFailure } from '../startup-checks.mjs'
+import { frontendSourceDigest, writeFrontendManifest } from '../frontend-freshness.mjs'
 import { createMainLogger } from '../diagnostics.mjs'
 import { notificationFromError } from '../user-errors.mjs'
 
@@ -32,6 +33,52 @@ test('frontend preflight rejects missing DjVu assets and external or escaping en
     await writeFile(path.join(root, 'index.html'), `<script src="${source}"></script>`)
     await assert.rejects(checkFrontend(root), /BM_NOTICE/)
   }
+})
+
+test('freshness gate blocks missing, changed source and changed build before loading', async t => {
+  const root = await fixture(t), project = await mkdtemp(path.join(os.tmpdir(), 'bookmanager-source-'))
+  t.after(() => rm(project, {recursive:true,force:true}))
+  await mkdir(path.join(project,'src')); await writeFile(path.join(project,'src/main.js'),'source')
+  await writeFile(path.join(project,'main.mjs'),'main'); await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock')
+  const stale = error => notificationFromError(error).errorType === 'frontend_stale' && /npm --prefix electron run build/.test(notificationFromError(error).msg)
+  await assert.rejects(checkFrontend(root,project), stale)
+  writeFrontendManifest(project,root,frontendSourceDigest(project)); await checkFrontend(root,project)
+  await writeFile(path.join(project,'src/main.js'),'changed'); await assert.rejects(checkFrontend(root,project),stale)
+  writeFrontendManifest(project,root,frontendSourceDigest(project)); await checkFrontend(root,project)
+  await writeFile(path.join(root,'assets/main.js'),'modified'); await assert.rejects(checkFrontend(root,project),stale)
+  writeFrontendManifest(project,root,frontendSourceDigest(project)); await checkFrontend(root,project)
+  await writeFile(path.join(root,'bookmanager-build.json'),'broken'); await assert.rejects(checkFrontend(root,project),stale)
+})
+
+test('build rejects source changes during build and does not certify stale output', async t => {
+  const root=await fixture(t), project=await mkdtemp(path.join(os.tmpdir(),'bookmanager-source-'))
+  t.after(()=>rm(project,{recursive:true,force:true}))
+  await mkdir(path.join(project,'src')); await writeFile(path.join(project,'src/main.js'),'one')
+  await writeFile(path.join(project,'package.json'),'{}'); await writeFile(path.join(project,'pnpm-lock.yaml'),'lock')
+  const before=frontendSourceDigest(project); await writeFile(path.join(project,'src/main.js'),'two')
+  assert.throws(()=>writeFrontendManifest(project,root,before),/sources changed/)
+  await assert.rejects(checkFrontend(root,project),error=>notificationFromError(error).errorType==='frontend_stale')
+})
+
+test('production freshness gate stops before backend and reaches native fatal dialog', async () => {
+  const main = await readFile(new URL('../main.mjs',import.meta.url),'utf8')
+  const ready = main.slice(main.indexOf('if (primaryInstance) app.whenReady()'))
+  assert.ok(ready.indexOf("await checkFrontend(staticDir, path.join(projectDir, 'electron'))") < ready.indexOf('await startBridge()'))
+  assert.ok(ready.includes("reportFatal('startup', startup.title, startup.msg)")); assert.ok(ready.includes('app.quit()'))
+  assert.ok(main.includes('dialog.showErrorBox(title, msg)'))
+})
+
+test('production startup invokes native error reporter and never starts bridge for stale build', async t => {
+  const main = await readFile(new URL('../main.mjs',import.meta.url),'utf8')
+  const begin = main.indexOf('app.whenReady().then(async () => {', main.indexOf('if (primaryInstance)'))
+  const end = main.indexOf("\n\napp.on('window-all-closed'",begin)
+  const execution = main.slice(begin,end); const reports=[]; let quit=0, bridge=0
+  const app={whenReady:()=>Promise.resolve(),setName(){},getPath:()=>'/unused',quit(){quit++}}
+  const process={env:{},on(){},platform:'darwin'}
+  const run=new Function('app','path','process','console','createMainLogger','ensureInstanceIdentity','checkFrontend','reportFatal','notificationFromError','startupFailure','startBridge','staticDir','projectDir','token', 'return '+execution)
+  const root=await fixture(t)
+  await run(app,path,process,{error() {}},()=>()=>{},async()=>{},checkFrontend,(_id,title,msg)=>reports.push({title,msg}),notificationFromError,startupFailure,async()=>{bridge++},root,'/missing-project','token')
+  assert.equal(bridge,0); assert.equal(quit,1); assert.equal(reports.length,1); assert.match(reports[0].title,/界面需要重新构建/); assert.match(reports[0].msg,/npm --prefix electron run build/)
 })
 
 test('fatal startup reasons have specific safe system messages', () => {

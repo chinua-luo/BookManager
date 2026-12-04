@@ -4,6 +4,11 @@ BookManager 是一个本地电子书与文档管理工具。它使用 SQLite 保
 
 ## 版本更新
 
+### 1.3.18：防止双击加载过期界面
+
+- 双击启动时检查源码与构建产物指纹；不一致或清单缺失即在启动后端前停止，并提示使用已安装的本地依赖重新构建，不自动下载。
+- 此检查不验证应用签名、Finder 来源身份或真实 IPC；未因此签收阶段 0、1A、1B。
+
 ### 1.3.15：拖入目标与结果处理修复
 
 - 拖入文件夹行时高亮并使用该目标，工作区空白使用当前文件夹；预览区及其子项不接受拖入。
@@ -269,7 +274,7 @@ Windows 可双击 `start_windows.bat`。macOS 可以生成一个不显示终端�
 python3 tools/create_macos_launcher.py
 ```
 
-生成后可直接双击桌面的 `BookManager.app`。该快捷方式和实际 Electron 程序使用同一个应用身份，重复打开只会聚焦现有窗口，固定到程序坞后也不会产生第二个图标。首次更新旧快捷方式后，需要从程序坞移除旧图标，再将当前图标固定一次。快捷方式依赖当前项目位置，移动项目或更换 Python 环境后需要重新生成。Linux 可使用 `python3 run.py`。程序仅启动 Electron 界面；PDF 元数据提取使用 `pypdf`。DJVU 由 Electron 内置的 DjVu.js 直接预览，不依赖 PyMuPDF 或系统 DjVuLibre。若希望从 DJVU 文本层自动提取命名信息，仍可选装 DjVuLibre 的 `djvutxt`。
+生成后可直接双击桌面的 `BookManager.app`。若界面版本校验失败，在项目目录运行 `npm --prefix electron run build`（需要预先安装本地依赖；命令本身不安装或下载依赖），成功后再双击；构建失败应停止并检查本地 Node 与依赖，不会自动下载。该快捷方式和实际 Electron 程序使用同一个应用身份，重复打开只会聚焦现有窗口，固定到程序坞后也不会产生第二个图标。首次更新旧快捷方式后，需要从程序坞移除旧图标，再将当前图标固定一次。快捷方式依赖当前项目位置，移动项目或更换 Python 环境后需要重新生成。Linux 可使用 `python3 run.py`。程序仅启动 Electron 界面；PDF 元数据提取使用 `pypdf`。DJVU 由 Electron 内置的 DjVu.js 直接预览，不依赖 PyMuPDF 或系统 DjVuLibre。若希望从 DJVU 文本层自动提取命名信息，仍可选装 DjVuLibre 的 `djvutxt`。
 
 ## 数据目录
 

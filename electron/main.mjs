@@ -394,7 +394,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     // persisted. The ID stays in the main process: it is not written to the
     // library database, sent to the renderer, or attached to the ready event.
     await ensureInstanceIdentity(app.getPath('userData'))
-    await checkFrontend(staticDir)
+    await checkFrontend(staticDir, path.join(projectDir, 'electron'))
     if (process.platform === 'darwin' && app.dock) app.dock.setIcon(appIcon)
     await startBridge()
     protocol.handle(DOCUMENT_SCHEME, createDocumentProtocolHandler(async (documentId, range) => {
