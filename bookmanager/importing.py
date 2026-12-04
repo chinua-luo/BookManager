@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .diagnostics import record_exception
-from .file_security import validate_supported_document
+from .file_security import import_extension_allowed, validate_supported_document
 from .naming import StructuredFileName, build_structured_file_name
 from .responses import failure_details
 from .store import LibraryStore, normalize_tag_names, sha256_file, utc_now
@@ -166,6 +166,8 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 raise ImportProblem(failure['errorType'], failure['message'])
             # Pending from another owner is never guessed to be a failure here.
             raise ImportProblem('import_pending', '上次导入结果仍待确认，请查询结果后再操作。')
+        if not import_extension_allowed(source):
+            raise ImportProblem('unsupported_format', '该文件格式不支持，无法导入书库。')
         with store.transaction():
             _check_targets(store, folder_ids)
             store.conn.execute('INSERT INTO import_requests(request_id,fingerprint,owner_pid,state,result_json,created_at) VALUES(?,?,?,\'pending\',?,?)', (request_id, fingerprint, os.getpid(), json.dumps({'session': _SESSION}), utc_now()))
@@ -206,7 +208,7 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 # this same transaction; later targets reuse any auto-created item.
                 if document_id is None or not created:
                     item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared,
-                                                   _preserve_existing_article=preserve_existing_article)
+                                                   _preserve_existing_article=True)
                     document_id = store.get_item(item_id).document_id
                 else:
                     item_id = store.mirror_item(created[0], folder_id, parts, note, tags)
@@ -223,8 +225,6 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
                 previous = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (article_folder, document_id)).fetchone()
                 if previous:
                     auto_id = int(previous['id'])
-                    if not preserve_existing_article and not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
-                        store._replace_item_tags(auto_id, (*store.get_item(auto_id).tags, 'article'))
                 else:
                     auto_id = store.mirror_item((created + existing)[0], article_folder, parts, note, tags)
                 if article_folder not in folder_ids:

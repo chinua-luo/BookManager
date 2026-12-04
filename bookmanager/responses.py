@@ -81,9 +81,7 @@ def response_envelope(status: int, payload: dict[str, Any], path: str = '', *, e
         succeeded = int(data.get('fileCount', 0))
         stats.update(total=succeeded + failed, success=succeeded, failed=failed)
         if failed:
-            if not succeeded:
-                result['data'] = None
-            result.update(level='warning' if succeeded else 'error', ok=bool(succeeded), error_type='import_partial' if succeeded else 'import_failed', msg=f'共 {succeeded + failed} 个文件，成功导入 {succeeded} 个，{failed} 个因无法读取或导入失败被跳过')
+            result.update(level='warning', ok=True, error_type='import_partial', msg=f'共 {succeeded + failed} 个文件，成功导入 {succeeded} 个，{failed} 个无法导入，请查看明细')
     elif path == '/api/crawl':
         messages = data.get('messages') or []
         if any('所有下载链接均失败' in str(message) for message in messages):

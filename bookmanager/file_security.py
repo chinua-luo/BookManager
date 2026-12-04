@@ -4,6 +4,14 @@ import zipfile
 from pathlib import Path
 
 
+IMPORT_EXTENSIONS = frozenset(".pdf .epub .djvu .djv .docx .xlsx .pptx .txt .md .csv .json .xml .log .jpg .jpeg .png .gif .bmp .webp .tif .tiff".split())
+
+
+def import_extension_allowed(path: Path) -> bool:
+    """Match the actual source suffix, never the editable display name."""
+    return Path(path).suffix.lower() in IMPORT_EXTENSIONS
+
+
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
 

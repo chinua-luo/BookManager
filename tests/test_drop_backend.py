@@ -38,9 +38,9 @@ class DropBackendTests(unittest.TestCase):
         self.assertEqual(result['stats']['created'], 1)
         self.assertEqual(import_file(store, self.source, [target], self.parts, 'new', ['article'], 'drag-1',
                                      preserve_existing_article=True), result)
-        # Existing button path retains its historic Articles-tag behavior.
+        # All import paths preserve existing Articles metadata.
         import_file(store, self.source, [target], self.parts, 'new', ['article'], 'old-button')
-        self.assertIn('article', store.get_item(original).tags)
+        self.assertEqual(store.get_item(original).tags, before.tags)
 
     def test_cancelled_directory_may_leave_articles_side_effect(self):
         source = self.root / 'incoming'
@@ -89,7 +89,114 @@ class DropBackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handler._import_folder_tree(store, empty, 999999, (), skip_empty_branches=True)
         _, count, files, _ = handler._import_folder_tree(store, empty, 1, ())
-        self.assertEqual((count, files), (3, 0))
+        self.assertEqual((count, files), (0, 0))
+
+    def test_whitelist_and_safe_error_details_for_both_directory_modes(self):
+        source = self.root / 'incoming'
+        (source / 'valid').mkdir(parents=True)
+        (source / 'rejected').mkdir()
+        (source / 'valid' / 'UPPER.TXT').write_text('ok')
+        (source / 'rejected' / 'none').write_text('x')
+        (source / 'rejected' / 'bad.exe').write_text('x')
+        (source / 'rejected' / 'invalid.pdf').write_text('not pdf')
+        (source / 'rejected' / 'unsafe\nname.exe').write_text('x')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        handler = object.__new__(BridgeRequestHandler)
+        for mode in (False, True):
+            root, count, files, errors = handler._import_folder_tree(store, source, 1, (), skip_empty_branches=mode)
+            self.assertIsNotNone(root)
+            self.assertEqual((count, files), (2, 1))
+            self.assertCountEqual([e['reason'] for e in errors], ['no_extension', 'unsupported_format', 'invalid_document', 'unsupported_format'])
+            self.assertTrue(all(not any('\n' in p or '/' in p or chr(92) in p for p in e['components']) for e in errors))
+            self.assertTrue(any('名称不可显示' in e['components'] for e in errors))
+            self.assertNotIn(str(source), str(errors))
+            self.assertFalse(store.conn.execute("SELECT 1 FROM folders WHERE name='rejected'").fetchone())
+
+    def test_single_file_whitelist_is_case_insensitive_and_receipt_first(self):
+        from bookmanager.file_security import IMPORT_EXTENSIONS, import_extension_allowed
+        self.assertEqual(len(IMPORT_EXTENSIONS), 21)
+        for suffix in IMPORT_EXTENSIONS:
+            self.assertTrue(import_extension_allowed(Path('book' + suffix.upper())))
+        self.assertFalse(import_extension_allowed(Path('book.exe')))
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        result = import_file(store, self.source, [1], self.parts, '', [], 'stable-receipt')
+        self.source.unlink()
+        self.assertEqual(import_file(store, self.source, [1], self.parts, '', [], 'stable-receipt'), result)
+        bad = self.root / 'rejected.exe'
+        bad.write_text('bad')
+        with self.assertRaises(ImportProblem) as raised:
+            import_file(store, bad, [1], infer_structured_file_name(bad.name), '', [], 'bad-receipt')
+        self.assertEqual(raised.exception.import_error_type, 'unsupported_format')
+
+    def test_directory_read_failure_and_original_article_metadata(self):
+        source = self.root / 'incoming'
+        source.mkdir()
+        (source / 'a.txt').write_text('same content')
+        (source / 'b.txt').write_text('cannot read')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        articles = store.create_folder(1, 'Articles')
+        original = store.add_local_file(self.source, articles, self.parts, 'old note', ['old'])
+        before = store.get_item(original)
+        handler = object.__new__(BridgeRequestHandler)
+        add = store.add_local_file
+        def sometimes_fails(path, *args, **kwargs):
+            if path.name == 'b.txt':
+                raise PermissionError('private path should not be shown')
+            return add(path, *args, **kwargs)
+        with mock.patch.object(store, 'add_local_file', side_effect=sometimes_fails):
+            _, _, count, errors = handler._import_folder_tree(store, source, 1, ('article',))
+        self.assertEqual(count, 1)
+        self.assertEqual(errors, [{'components': ['b.txt'], 'reason': 'read_error'}])
+        after = store.get_item(original)
+        self.assertEqual((after.display_name, after.note, after.tags), (before.display_name, before.note, before.tags))
+
+    def test_all_files_fail_at_write_removes_only_new_empty_tree(self):
+        source = self.root / 'incoming'
+        (source / 'child').mkdir(parents=True)
+        (source / 'child' / 'a.txt').write_text('content')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        existing = store.create_folder(1, 'incoming')
+        handler = object.__new__(BridgeRequestHandler)
+        with mock.patch.object(store, 'add_local_file', side_effect=ValueError('private details')):
+            root, count, files, errors = handler._import_folder_tree(store, source, 1, ())
+        self.assertEqual((root, count, files), (None, 0, 0))
+        self.assertEqual(errors, [{'components': ['child', 'a.txt'], 'reason': 'import_failed'}])
+        self.assertEqual(store.get_folder(existing).name, 'incoming')
+        self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM folders').fetchone()[0], 2)
+
+    def test_all_rejected_http_retains_details_without_creating_folder(self):
+        source = self.root / 'private-source'
+        source.mkdir()
+        (source / 'bad.exe').write_text('bad')
+        server = BridgeServer(('127.0.0.1', 0), self.home, 'token', self.root)
+        server.wait_for_startup_cleanup(5)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for drop in (False, True):
+                headers = {'Authorization': 'Bearer token', 'Content-Type': 'application/json'}
+                if drop:
+                    headers['X-BookManager-Drop'] = '1'
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                conn.request('POST', '/api/import/folder', json.dumps({'path': str(source), 'folderId': 1}), headers)
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                conn.close()
+                self.assertEqual(response.status, 201)
+                self.assertTrue(result['ok'])
+                self.assertEqual((result['level'], result['error_type']), ('warning', 'import_partial'))
+                self.assertIsNone(result['data']['folderId'])
+                self.assertNotIn('skippedEmpty', result['data'])
+                self.assertEqual(result['data']['errors'], [{'components': ['bad.exe'], 'reason': 'unsupported_format'}])
+                self.assertNotIn(str(source), json.dumps(result))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_drop_scan_error_and_cancellation_do_not_create_root(self):
         source = self.root / 'incoming'
@@ -120,10 +227,10 @@ class DropBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'progress failed'):
             handler._import_folder_tree(store, source, 1, (), on_progress=fail, skip_empty_branches=True)
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 0)
-        # Preserve existing button behavior, including this historical limitation.
+        # Button imports now use the same safe cleanup behavior.
         with self.assertRaisesRegex(RuntimeError, 'progress failed'):
             handler._import_folder_tree(store, source, 1, (), on_progress=fail)
-        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 1)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 0)
 
     def test_drop_cleanup_failure_propagates_and_can_leave_root(self):
         source = self.root / 'incoming'
@@ -158,8 +265,8 @@ class DropBackendTests(unittest.TestCase):
                 result = json.loads(response.read())
                 conn.close()
                 self.assertTrue(result['ok'], result)
-                self.assertEqual(result['data']['folderCount'], 0 if drop else 2)
-                self.assertEqual(result['data'].get('skippedEmpty', False), drop)
+                self.assertEqual(result['data']['folderCount'], 0)
+                self.assertTrue(result['data'].get('skippedEmpty', False))
         finally:
             server.shutdown()
             server.server_close()
