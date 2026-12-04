@@ -1,6 +1,6 @@
 # 导入预检：macOS 实现与 Windows 移植记录
 
-本文记录提交 `08e3149` 与 `37c504d` 的源码行为和移植线索，不代表验收报告；后续改动应重新核对。这里的“macOS”指在 macOS 上具备所需 POSIX 描述符接口的执行环境，能力检测也可能允许其他 POSIX 系统。阶段 0 尚未签收，Finder 原始选择的来源身份绑定及真实 IPC 攻击验证均未证明。
+本文记录提交 `08e3149`、`37c504d` 与 `1baf40b` 的源码行为和移植线索，不代表验收报告；后续改动应重新核对。这里的“macOS”指在 macOS 上具备所需 POSIX 描述符接口的执行环境，能力检测也可能允许其他 POSIX 系统。阶段 0 尚未签收，Finder 原始选择的来源身份绑定及真实 IPC 攻击验证均未证明。
 
 ## 入口与界面
 
@@ -20,11 +20,11 @@
 
 ## 描述符扫描与限制
 
-`bookmanager/import_preflight.py` 的 `_capable` 检查 `os.open` 的 `dir_fd`、`os.scandir(fd)` 和 `O_NOFOLLOW`、`O_DIRECTORY`、`O_NONBLOCK`。`scan` 打开根对象，遍历时从已打开父目录按子名称相对打开，并用 `fstat` 检查文件类型；不把软链接当普通文件。根的路径解析以及执行阶段的重新打开不建立原始 Finder 来源身份。顶层打开失败和文件级读取问题可显示单项 `read_error`；目录遍历不完整、无法获取目录项状态或系统级资源耗尽使整个任务不完整。
+`bookmanager/import_preflight.py` 的 `_capable` 检查 `os.open` 的 `dir_fd`、`os.scandir(fd)` 和 `O_NOFOLLOW`、`O_DIRECTORY`、`O_NONBLOCK`。`scan` 打开根对象，遍历时从已打开父目录按子名称相对打开，并用 `fstat` 检查文件类型；不把软链接当普通文件。根的路径解析以及执行阶段的重新打开不建立原始 Finder 来源身份。顶层打开失败和普通文件级读取问题可显示单项 `read_error`；已打开根对象的类型无法确定、目录遍历不完整、无法获取目录项状态或系统级资源耗尽使整个任务失败并丢弃完整结果。扫描不调用 `readlink` 解析链接目标。
 
 执行限制：最多 10,000 文件、5,000 目录、深度 64、120 秒、结果预算 4 MiB；EPUB 文件大小上限 64 MiB、成员上限 10,000 和中央目录上限 4 MiB，另用共享解压大小上限。触及预算按不完整处理，不静默标为成功；这些检查并不能对阻塞 I/O 施加硬实时期限。
 
-按源文件后缀使用既有 21 种白名单，不按用户可编辑展示名判断。PDF/DJVU 只检查有限文件头；EPUB 检查有限 ZIP 结构、`mimetype` 和 `container.xml` 存在；其他允许类型只尝试读取字节。可导入**不表示格式完整、可预览或安全无害**。执行阶段沿用 `bookmanager/importing.py`、`bookmanager/bridge.py` 的实际校验与回执：预检不写回执，旧请求的 pending/success/failed 查询和重放不能被替换。普通选择入口与目录导入既有 `article` 标签规则仍可能修改已有 Articles 镜像标签；不要声称所有旧元数据永不改变。
+按源文件后缀使用既有 21 种白名单，不按用户可编辑展示名判断。PDF/DJVU 只检查有限文件头；EPUB 检查有限 ZIP 结构、`mimetype` 和 `container.xml` 成员存在，但不解析其 XML；加密成员及已知 ZIP 解析/解压格式异常归为该项 `invalid_document`，不让同批其他有效来源因此失败。普通读取错误归为 `read_error`；资源错误及无法确认目录完整性仍使整批失败。结果只提供固定原因，不暴露异常原文或绝对来源路径。其他允许类型只尝试读取字节。可导入**不表示格式完整、可预览或安全无害**。执行阶段沿用 `bookmanager/importing.py`、`bookmanager/bridge.py` 的实际校验与回执：预检不写回执，旧请求的 pending/success/failed 查询和重放不能被替换。普通选择入口与目录导入既有 `article` 标签规则仍可能修改已有 Articles 镜像标签；不要声称所有旧元数据永不改变。
 
 ## Windows 当前行为与移植方向
 
@@ -38,6 +38,6 @@
 
 在本机执行下列定向测试，使用测试创建的临时样本而非用户书库：
 
-`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_import_preflight tests.test_preflight_bridge -q`：16 项通过；其中桥测试启动临时后端，测试期间守卫 `open_store`。
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_import_preflight tests.test_preflight_bridge -q`：21 项通过；其中桥测试启动临时后端，测试期间守卫 `open_store`，异常边界使用合成样本和模拟错误。
 
 在 `electron` 目录执行 `node --test tests/preflight-entrypoints.test.mjs tests/preflight-sessions.test.mjs tests/preflight-view.test.mjs`：11 项通过；包含入口逻辑、模拟会话和模拟 DOM。**这些不是 Finder 拖入、真实 GUI 或真实 IPC 攻击验收；Windows 运行未验证。**
