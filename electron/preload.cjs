@@ -9,7 +9,8 @@ function clearDropHighlight () {
 function dropTarget (target) {
   const modal = document.getElementById('modal-root')
   if (!target?.closest || (modal && !modal.hidden) || target.closest('input, textarea, select, [contenteditable=true], .preview-panel') || !target.closest('.workspace')) return null
-  const folder = target.closest('#folder-tree button[data-folder-id], #content-list .folder-row[data-folder-id]')
+  const summary = target.closest('#folder-tree details > summary')
+  const folder = target.closest('#folder-tree button[data-folder-id], #content-list .folder-row[data-folder-id]') || summary?.querySelector(':scope > button[data-folder-id]')
   const current = document.querySelector('#folder-tree button.current[data-folder-id]')
   const folderId = Number((folder || current)?.dataset.folderId)
   return { folderId: Number.isSafeInteger(folderId) && folderId > 0 ? folderId : null, nodes: folder ? [folder] : [current, document.querySelector('.content-panel')].filter(Boolean) }

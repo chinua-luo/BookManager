@@ -34,10 +34,11 @@ h1 { font-size: 16px; min-height: 28px; overflow: hidden; text-overflow: ellipsi
 h2 { font-size: 13px; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 #content-count { color: #69737b; font-size: 12px; }
-#folder-tree ul { margin: 2px 0; padding-left: 17px; list-style: none; }
+#folder-tree ul { margin: 0; padding-left: 17px; list-style: none; }
 #folder-tree > ul { padding-left: 0; }
-#folder-tree details > summary { display: flex; align-items: center; min-height: 28px; cursor: pointer; list-style: none; }
-#folder-tree details > summary::before { width: 0; height: 0; margin: 0 6px 0 3px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 6px solid #6b777f; content: ''; transition: transform .12s ease; }
+#folder-tree ul ul > li > details > summary { margin-left: -17px; padding-left: 17px; }
+#folder-tree details > summary { display: flex; align-items: stretch; min-height: 28px; cursor: pointer; list-style: none; }
+#folder-tree details > summary::before { align-self: center; width: 0; height: 0; margin: 0 6px 0 3px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 6px solid #6b777f; content: ''; transition: transform .12s ease; }
 #folder-tree details[open] > summary::before { transform: rotate(90deg); }
 #folder-tree details:not(:has(> ul)) > summary::before { visibility: hidden; }
 #folder-tree button { border: 0; background: none; flex: 1; min-width: 0; padding: 4px 6px; text-align: left; color: #27343d; border-radius: 3px; }
@@ -111,6 +112,7 @@ h2 { font-size: 13px; }
 .modal-warning > header { border-left: 4px solid #a67519; }
 .modal-success > header { border-left: 4px solid #36794c; }
 .dialog-button:disabled { opacity: 0.55; cursor: wait; }
+.batch-finished .dialog-button:disabled { cursor: default; }
 .menu-popup button:disabled, .context-menu button:disabled { opacity: 0.55; cursor: default; }
 .toolbar-button:disabled, #app-menu summary.disabled { color: #9aa7ae; cursor: default; }
 .toolbar-button:disabled:hover, #app-menu summary.disabled:hover { background: transparent; }

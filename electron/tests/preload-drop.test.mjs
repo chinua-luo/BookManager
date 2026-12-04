@@ -11,6 +11,7 @@ function harness () {
   const element = (folder = null, excluded = false, workspace = true, preview = false) => ({ closest(selector) {
     if (selector.startsWith('input')) return excluded || (preview && selector.includes('.preview-panel')) ? this : null
     if (selector === '.workspace') return workspace ? this : null
+    if (selector === '#folder-tree details > summary') return null
     return folder
   } })
   const document = { getElementById: () => ({ hidden: !state.modal }), querySelector: selector => selector.startsWith('#folder-tree') ? state.current : panel, documentElement: { contains: target => target.inside === true } }
@@ -31,6 +32,23 @@ test('workspace blank uses displayed current folder, roots and explicit folders 
   h.emit('dragover', h.element(h.second)); assert.ok(active(h.second)); assert.equal(active(h.current), false)
   h.emit('drop', h.element(h.second)); await new Promise(setImmediate); assert.equal(h.callbacks[1].folderId, 2)
   h.emit('drop', h.element(h.current)); await new Promise(setImmediate); assert.equal(h.callbacks[2].folderId, 1)
+})
+
+test('summary triangle and indentation target their direct button consistently with drop', async () => {
+  const h = harness()
+  const summary = button => ({ querySelector: selector => { assert.equal(selector, ':scope > button[data-folder-id]'); return button } })
+  const row = (button, insideButton = false) => ({ closest(selector) {
+    if (selector.startsWith('input')) return null
+    if (selector === '.workspace') return this
+    if (selector === '#folder-tree details > summary') return summary(button)
+    return insideButton ? button : null
+  } })
+  for (const [target, button, id] of [[row(h.second), h.second, 2], [row(h.third), h.third, 3], [row(h.second, true), h.second, 2]]) {
+    h.emit('dragover', target); assert.ok(active(button)); assert.equal(active(h.current), false); assert.equal(active(h.panel), false)
+    h.emit('drop', target); await new Promise(setImmediate); assert.equal(h.callbacks.at(-1).folderId, id); assert.equal(active(button), false)
+  }
+  h.emit('dragover', h.element()); assert.ok(active(h.current)); assert.ok(active(h.panel))
+  h.emit('drop', h.element()); await new Promise(setImmediate); assert.equal(h.callbacks.at(-1).folderId, 1)
 })
 
 test('switches folder rows, clears on end, window leave, blur and DOM replacement', () => {
@@ -71,6 +89,9 @@ test('production markup and CSS expose both folder targets and visible highlight
   assert.match(preload, /#folder-tree button\[data-folder-id\], #content-list \.folder-row\[data-folder-id\]/)
   assert.match(main, /content-row folder-row[^\n]+button\.dataset\.folderId = String\(folder\.id\)/)
   assert.match(css, /#content-list \.folder-row\.drop-target/); assert.match(css, /\.content-panel\.drop-target/)
+  assert.match(css, /#folder-tree ul \{ margin: 0;/); assert.match(css, /summary \{ display: flex; align-items: stretch;/)
+  assert.match(css, /summary \{ margin-left: -17px; padding-left: 17px;/)
+  assert.match(css, /\.dialog-button:disabled \{ opacity: 0\.55; cursor: wait; \}\s*\.batch-finished \.dialog-button:disabled \{ cursor: default; \}/)
 })
 
 test('invalid dropped file is forwarded as ignored input and clears highlight', async () => {
