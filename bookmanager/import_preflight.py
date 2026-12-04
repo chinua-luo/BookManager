@@ -1,6 +1,7 @@
 """Internal POSIX descriptor-only preflight; not source identity authorization."""
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import struct
@@ -83,16 +84,25 @@ def scan(source: str, *, cancelled: Callable[[], bool] = lambda: False,
         progress(examined, folders)
         check()
 
+    def source_error(parts, exc):
+        # Resource exhaustion affects the batch, not just one source.
+        if exc.errno in {errno.EMFILE, errno.ENFILE, errno.ENOMEM}:
+            raise PreflightIncomplete('read_error') from exc
+        record(parts, 'read_error')
+
     def file_entry(fd, name, parts):
         try:
-            check(); info = os.fstat(fd)
+            check()
+            try: info = os.fstat(fd)
+            except OSError as exc: source_error(parts, exc); return
             if not stat.S_ISREG(info.st_mode): record(parts, 'read_error'); return
             suffix = Path(name).suffix.lower()
             if not import_extension_allowed(Path(name)): record(parts, 'unsupported_format' if suffix else 'no_extension'); return
             try:
                 with os.fdopen(os.dup(fd), 'rb') as stream: _validate(stream, suffix, info.st_size)
                 reason = None
-            except OSError: reason = 'read_error'
+            except OSError as exc:
+                source_error(parts, exc); return
             except ValueError: reason = 'invalid_document'
             record(parts, reason)
         finally:
@@ -115,7 +125,7 @@ def scan(source: str, *, cancelled: Callable[[], bool] = lambda: False,
                     if name in ('.', '..') or '/' in name or '\x00' in name: raise PreflightIncomplete('invalid_name')
                     child = (*parts, name)
                     try: mode = entry.stat(follow_symlinks=False).st_mode
-                    except OSError: record(child, 'read_error'); continue
+                    except OSError as exc: raise PreflightIncomplete('read_error') from exc
                     if stat.S_ISDIR(mode):
                         try: childfd = os.open(name, flags | os.O_DIRECTORY, dir_fd=fd)
                         except OSError as exc: raise PreflightIncomplete('read_error') from exc
@@ -123,7 +133,7 @@ def scan(source: str, *, cancelled: Callable[[], bool] = lambda: False,
                         finally: os.close(childfd)
                     elif stat.S_ISREG(mode):
                         try: filefd = os.open(name, flags, dir_fd=fd)
-                        except OSError: record(child, 'read_error'); continue
+                        except OSError as exc: source_error(child, exc); continue
                         file_entry(filefd, name, child)
                     else: record(child, 'read_error')
         except OSError as exc:
@@ -131,12 +141,20 @@ def scan(source: str, *, cancelled: Callable[[], bool] = lambda: False,
 
     check()
     try: rootfd = os.open(source, flags)
-    except OSError as exc: raise PreflightIncomplete('read_error') from exc
+    except OSError as exc:
+        source_error((Path(source).name,), exc)
+        return {'entries': entries, 'directories': [], 'examined': examined, 'folderCount': folders}
     try:
-        mode = os.fstat(rootfd).st_mode
-        if stat.S_ISDIR(mode): directory(rootfd, ())
-        elif stat.S_ISREG(mode): file_entry(os.dup(rootfd), Path(source).name, (Path(source).name,))
-        else: raise PreflightIncomplete('read_error')
+        try: mode = os.fstat(rootfd).st_mode
+        except OSError as exc:
+            source_error((Path(source).name,), exc)
+        else:
+            if stat.S_ISDIR(mode): directory(rootfd, ())
+            elif stat.S_ISREG(mode):
+                try: filefd = os.dup(rootfd)
+                except OSError as exc: source_error((Path(source).name,), exc)
+                else: file_entry(filefd, Path(source).name, (Path(source).name,))
+            else: record((Path(source).name,), 'read_error')
         check()
         entries.sort(key=lambda entry: (entry['components'], entry['reason'] or ''))
         return {'entries': entries, 'directories': sorted(directories), 'examined': examined, 'folderCount': folders}

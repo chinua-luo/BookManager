@@ -663,16 +663,26 @@ async function confirmPreflight(jobId, names, ignored = []) {
         if (state.state === 'done' && Array.isArray(state.result) && state.result.length === names.length) {
           completed = state.result
           let allowed = 0, rejected = 0
-          completed.forEach((result, index) => {
-            const name = typeof names[index] === 'string' && names[index].length <= 255 && !/[\x00-\x1f\x7f/\\:]/.test(names[index]) ? names[index] : '名称不可显示'
+          const sourceOrder = value => Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER ? value : Number.MAX_SAFE_INTEGER
+          const merged = completed.map((result, index) => ({ result, source: names[index], index, order: sourceOrder(names[index]?.sourceIndex ?? index) }))
+          ignored.forEach((entry, index) => merged.push({ ignored: entry, index, order: sourceOrder(entry.sourceIndex) }))
+          merged.sort((a, b) => a.order - b.order)
+          for (const item of merged) {
+            if (item.ignored) {
+              const entry = item.ignored; rejected++
+              line('  来源 ' + (sourceOrder(entry.sourceIndex) < Number.MAX_SAFE_INTEGER ? entry.sourceIndex + 1 : '?') + ' — ' + ({ unsupported: '不支持的来源', no_path: '无法获取来源', invalid: '无效的来源' }[entry.reason] || '无效的来源'))
+              continue
+            }
+            const rawName = typeof item.source === 'string' ? item.source : item.source?.displayName
+            const name = typeof rawName === 'string' && rawName.length <= 255 && !/[\x00-\x1f\x7f/\\:]/.test(rawName) ? rawName : '名称不可显示'
             line(name)
-            for (const parts of result.directories || []) if (parts.length) line('  📁 ' + parts.join(' / '))
-            for (const entry of result.entries || []) {
+            for (const parts of item.result.directories || []) if (parts.length) line('  📁 ' + parts.join(' / '))
+            for (const entry of item.result.entries || []) {
               if (entry.reason) rejected++; else allowed++
               line('  ' + entry.components.join(' / ') + (entry.reason ? ' — ' + (reasons[entry.reason] || '无法读取') : ' — 可导入'))
             }
-          })
-          for (const entry of ignored) line('  来源 ' + (Number.isSafeInteger(entry.sourceIndex) && entry.sourceIndex >= 0 ? entry.sourceIndex + 1 : '?') + ' — ' + ({ unsupported: '不支持的来源', no_path: '无法获取来源', invalid: '无效的来源' }[entry.reason] || '无效的来源'))
+            if (!(item.result.entries || []).length) line('  文件夹为空或没有文件')
+          }
           status.textContent = allowed ? '预检完成：可导入 ' + allowed + ' 项，跳过 ' + rejected + ' 项。来源可能变化，实际导入会重新检查。' : '没有可导入文件；不会开始导入。'
           confirm.disabled = !allowed
           return
@@ -706,13 +716,19 @@ async function importDropped(drop) {
       return
     }
     if (!start.legacy) {
-      const results = await confirmPreflight(start.jobId, items.map(item => item.displayName), ignored)
+      const results = await confirmPreflight(start.jobId, items, ignored)
       if (!results) { await window.bookManager.dropRelease(drop.batchId).catch(() => {}); return }
       items = items.filter((item, index) => {
         const valid = results[index]?.entries?.some(entry => !entry.reason)
-        if (!valid) ignored.push({ sourceIndex: item.sourceIndex, reason: 'unsupported' })
+        if (!valid) {
+          const reasons = new Set((results[index]?.entries || []).map(entry => entry.reason).filter(Boolean))
+          if (!reasons.size) reasons.add('empty_directory')
+          for (const reason of reasons) ignored.push({ sourceIndex: item.sourceIndex, reason })
+        }
         return valid
       })
+      const sourceOrder = value => Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER ? value : Number.MAX_SAFE_INTEGER
+      ignored.sort((a, b) => sourceOrder(a.sourceIndex) - sourceOrder(b.sourceIndex))
     }
   }
   if (items.length === 1 && items[0].kind === 'file') {

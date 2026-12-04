@@ -3,7 +3,7 @@ import { importErrorLines } from '../import-details.mjs'
 
 // Presentation only. The caller owns execution, target revalidation and cancellation.
 const LABELS = Object.freeze({ pending: '未执行', running: '正在导入', success: '成功', existing: '已有', failed: '失败', skipped: '跳过', partial: '部分完成', unknown: '结果未知，请检查后重试' })
-const REASONS = Object.freeze({ no_path: '无法获取来源，请使用选择文件或选择文件夹方式重试。', unsupported: '不支持的来源类型。', invalid: '无法处理此项目。' })
+const REASONS = Object.freeze({ no_path: '无法获取来源，请使用选择文件或选择文件夹方式重试。', unsupported: '不支持的来源类型。', invalid: '无法处理此项目。', unsupported_format: '不支持的文件格式。', no_extension: '文件没有扩展名。', invalid_document: '文件格式无效或已损坏。', read_error: '无法读取来源。', empty_directory: '文件夹为空或没有文件。' })
 const TERMINAL = new Set(['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'])
 
 export function ignoredSourceText(item) {

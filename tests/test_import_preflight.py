@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import unittest
@@ -55,6 +56,45 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0], before)
         finally:
             store.close()
+
+    def test_mixed_missing_unreadable_and_valid_roots_continue_in_source_order(self):
+        good = self.root / 'ok.txt'; good.write_text('ok')
+        denied = self.root / 'denied.txt'; denied.write_text('secret')
+        missing = self.root / 'missing.txt'
+        original_open = os.open
+        def open_source(path, flags, *args, **kwargs):
+            if path == str(denied): raise PermissionError('private error detail')
+            return original_open(path, flags, *args, **kwargs)
+        for sources, expected in [([good, missing, denied], [None, 'read_error', 'read_error']), ([missing, good, denied], ['read_error', None, 'read_error'])]:
+            jobs = PreflightJobs(); jobs.register('mixed', [str(x) for x in sources]); jobs.jobs['mixed']['state'] = 'running'
+            with patch.object(p, '_capable', return_value=True), patch.object(p.os, 'open', side_effect=open_source): jobs._run('mixed')
+            result = jobs.snapshot('mixed')
+            self.assertEqual(result['state'], 'done')
+            self.assertEqual([r['entries'][0]['reason'] for r in result['result']], expected)
+            self.assertNotIn(str(self.root), str(result)); self.assertNotIn('private error detail', str(result))
+
+    def test_resource_exhaustion_fails_entire_batch(self):
+        good = self.root / 'ok.txt'; good.write_text('ok')
+        blocked = self.root / 'blocked.txt'; blocked.write_text('ok')
+        original_open = os.open
+        def fail_open(path, flags, *args, **kwargs):
+            if path == str(blocked): raise OSError(errno.EMFILE, 'too many files')
+            return original_open(path, flags, *args, **kwargs)
+        jobs = PreflightJobs(); jobs.register('mixed', [str(good), str(blocked)]); jobs.jobs['mixed']['state'] = 'running'
+        with patch.object(p, '_capable', return_value=True), patch.object(p.os, 'open', side_effect=fail_open): jobs._run('mixed')
+        result = jobs.snapshot('mixed')
+        self.assertEqual(result['state'], 'failed'); self.assertIsNone(result['result'])
+
+    def test_directory_iteration_failure_discards_other_complete_results(self):
+        good = self.root / 'ok.txt'; good.write_text('ok')
+        folder = self.root / 'unreadable'; folder.mkdir(); (folder / 'child.txt').write_text('ok')
+        def fail_scandir(fd):
+            raise PermissionError('private')
+        jobs = PreflightJobs(); jobs.register('mixed', [str(good), str(folder)]); jobs.jobs['mixed']['state'] = 'running'
+        with patch.object(p, '_capable', return_value=True), patch.object(p.os, 'scandir', side_effect=fail_scandir): jobs._run('mixed')
+        result = jobs.snapshot('mixed')
+        self.assertEqual(result['state'], 'failed'); self.assertEqual(result['reason'], 'read_error'); self.assertIsNone(result['result'])
+        self.assertNotIn(str(self.root), str(result))
 
     def test_cancel_limit_and_unsupported_platform_fail_closed(self):
         (self.root / 'one.txt').write_text('one')
