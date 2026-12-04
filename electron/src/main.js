@@ -593,7 +593,7 @@ async function selectFolder(id) {
   selectedFolderId = id; markTreeSelection()
   contentTitle.textContent = payload.folder.name; contentList.replaceChildren()
   ;[...payload.folders].sort((a, b) => a.name.localeCompare(b.name)).forEach(folder => {
-    const button = element('button', 'content-row folder-row'); button.type = 'button'; rowFolders.set(button, folder); button.append(element('span', 'folder-icon', 'DIR'), element('span', '', folder.name))
+    const button = element('button', 'content-row folder-row'); button.type = 'button'; button.dataset.folderId = String(folder.id); rowFolders.set(button, folder); button.append(element('span', 'folder-icon', 'DIR'), element('span', '', folder.name))
     button.addEventListener('click', () => { markContentSelection(button); selectFolder(folder.id).then(rendered => { if (rendered) contentList.focus() }).catch(error) }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'folder', folder })); contentList.append(button)
   })
   pagination = { ...pagination, folderToken: request }

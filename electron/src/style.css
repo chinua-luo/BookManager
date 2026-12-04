@@ -44,6 +44,8 @@ h2 { font-size: 13px; }
 #folder-tree button:hover, .content-row:hover, .content-row.selected { background: #e8f0f3; }
 #folder-tree button:focus-visible, .content-row:focus-visible { outline: 2px solid #357391; outline-offset: -2px; }
 #folder-tree button.current { background: #d9e9f0; box-shadow: inset 3px 0 #357391; font-weight: 600; }
+#folder-tree button.drop-target, #content-list .folder-row.drop-target { background: #b9e0ef; box-shadow: inset 0 0 0 3px #17688e; }
+.content-panel.drop-target { box-shadow: inset 0 0 0 3px #17688e; background: #eff9fd; }
 .content-row { width: 100%; display: grid; grid-template-columns: 50px minmax(0, 1fr) auto; align-items: center; gap: 8px; border: 0; border-bottom: 1px solid #edf0f1; background: #fff; padding: 8px 5px; color: #27343d; text-align: left; }
 .content-row span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 .content-row small { color: #69737b; font-size: 11px; }

@@ -1,15 +1,41 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const dropListeners = new Set()
-window.addEventListener('dragover', event => { event.preventDefault() }, true)
+let highlighted = []
+function clearDropHighlight () {
+  for (const node of highlighted) node.classList.remove('drop-target')
+  highlighted = []
+}
+function dropTarget (target) {
+  const modal = document.getElementById('modal-root')
+  if (!target?.closest || (modal && !modal.hidden) || target.closest('input, textarea, select, [contenteditable=true]') || !target.closest('.workspace')) return null
+  const folder = target.closest('#folder-tree button[data-folder-id], #content-list .folder-row[data-folder-id]')
+  const current = document.querySelector('#folder-tree button.current[data-folder-id]')
+  const folderId = Number((folder || current)?.dataset.folderId)
+  return { folderId: Number.isSafeInteger(folderId) && folderId > 0 ? folderId : null, nodes: folder ? [folder] : [current, document.querySelector('.content-panel')].filter(Boolean) }
+}
+function updateDropHighlight (event) {
+  clearDropHighlight()
+  if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return
+  const target = dropTarget(event.target)
+  if (!target || !target.folderId) return
+  highlighted = target.nodes
+  for (const node of highlighted) node.classList.add('drop-target')
+}
+window.addEventListener('dragover', event => { event.preventDefault(); updateDropHighlight(event) }, true)
+window.addEventListener('dragenter', updateDropHighlight, true)
+window.addEventListener('dragleave', event => {
+  if (event.relatedTarget && document.documentElement.contains(event.relatedTarget)) return
+  if (event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight) clearDropHighlight()
+}, true)
+window.addEventListener('dragend', clearDropHighlight, true)
+window.addEventListener('blur', clearDropHighlight, true)
 window.addEventListener('drop', event => {
   event.preventDefault()
-  const target = event.target
-  const modal = document.getElementById('modal-root')
-  if (!target?.closest || (modal && !modal.hidden) || target.closest('input, textarea, select, [contenteditable=true], .preview-panel')) return
-  const folder = target.closest('#folder-tree button[data-folder-id]')
-  if (!folder && !target.closest('#content-list')) return
-  const folderId = folder ? Number(folder.dataset.folderId) : null
+  const target = dropTarget(event.target)
+  clearDropHighlight()
+  if (!target) return
+  const folderId = target.folderId
   const entries = Array.from(event.dataTransfer?.items || [], item => {
     if (item.kind !== 'file') return { kind: 'text', path: '' }
     try { return { kind: 'file', path: webUtils.getPathForFile(item.getAsFile()) || '' } }
