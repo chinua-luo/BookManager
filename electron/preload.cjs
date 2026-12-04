@@ -49,6 +49,11 @@ window.addEventListener('drop', event => {
 }, true)
 
 contextBridge.exposeInMainWorld('bookManager', {
+  preflightSelect: kind => ipcRenderer.invoke('preflight:select', kind),
+  preflightDrop: batchId => ipcRenderer.invoke('preflight:drop', batchId),
+  preflightProgress: jobId => ipcRenderer.invoke('preflight:progress', jobId),
+  preflightCancel: jobId => ipcRenderer.invoke('preflight:cancel', jobId),
+  preflightRelease: jobId => ipcRenderer.invoke('preflight:release', jobId),
   onDropImport: (callback) => { if (typeof callback !== 'function') throw new TypeError('Invalid callback'); dropListeners.add(callback); return () => dropListeners.delete(callback) },
   dropCandidate: (batchId, itemId) => ipcRenderer.invoke('drop:candidate', batchId, itemId),
   dropMetadata: (batchId, itemId) => ipcRenderer.invoke('drop:metadata', batchId, itemId),

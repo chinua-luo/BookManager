@@ -194,7 +194,7 @@ function rendererHarness({ results = [{state:'success'}, {state:'existing'}], re
   const sourceCode = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
   const body = sourceCode.slice(sourceCode.indexOf('async function importDropped(drop) {'), sourceCode.indexOf("window.bookManager.onDropImport(drop =>"))
   let root, closed = 0, released = 0, messages = [], calls = 0
-  const bridge = { dropExecute: async () => results[calls++], dropRelease: async () => { released++ }, dropCancel: async () => {} }
+  const bridge = { preflightDrop: async () => ({ legacy: true }), dropExecute: async () => results[calls++], dropRelease: async () => { released++ }, dropCancel: async () => {} }
   const modal = (_title, content, opts) => { root = content; return { close() { if (opts.canDismiss()) { closed++; opts.onDismiss() } } } }
   const load = new Function('window','element','modal','createBatchImportView','settleBatchImport','readImportTree','findFolder','refresh','message','tree',
     'const libraryId="lib", selectedFolderId=2; ' + body + '; return importDropped')

@@ -131,7 +131,13 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
       catch { batch.cancelled = false; throw new Error('无法请求取消，请重试。') }
     }
   }
+  // Main-only: never expose these paths over IPC.
+  function sources(batchId) {
+    const batch = sessions.get(batchId)
+    if (!batch || batch.running) throw new Error('导入项目不可用。')
+    return Array.from(batch.items.values(), item => item.path)
+  }
   function release(batchId) { const batch = sessions.get(batchId); if (batch && !batch.running) sessions.delete(batchId) }
   function clear() { sessions.clear() }
-  return { register, candidate, metadata, execute, status, cancel, release, clear }
+  return { register, candidate, metadata, execute, status, cancel, release, clear, sources }
 }

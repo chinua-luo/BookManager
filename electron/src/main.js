@@ -634,6 +634,58 @@ async function exportFolder(folder) {
   const result = await window.bookManager.sensitiveAction('export', folder.id)
   if (result) notice({ title: '导出完成', msg: exportSuccessMessage({ ...result, folderName: result.folderName || folder.name }), errorType: 'export_complete', level: 'success' })
 }
+// Preflight reports only sanitized relative components. It is advisory: execution
+// validates again and cannot establish the original Finder selection identity.
+async function confirmPreflight(jobId, names, ignored = []) {
+  return new Promise(resolve => {
+    const content = element('div', 'form-stack')
+    const status = element('p', 'dialog-hint', '正在检查来源，等待文件系统响应…')
+    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite')
+    const list = document.createElement('ul'); content.append(status, list)
+    let active = true, timer = null, completed = null, accepted = false
+    const dialog = modal('导入预检', content, { wide: true, onDismiss: () => {
+      active = false; if (timer) clearTimeout(timer)
+      if (!completed) void window.bookManager.preflightCancel(jobId).catch(() => {})
+      void window.bookManager.preflightRelease(jobId).catch(() => {})
+      resolve(accepted ? completed : null)
+    } })
+    const footer = dialog.panel.querySelector('.modal-footer')
+    const cancel = element('button', 'dialog-button', '取消'); cancel.type = 'button'
+    cancel.addEventListener('click', () => dialog.close()); footer.append(cancel)
+    const confirm = element('button', 'dialog-button primary', '继续导入'); confirm.type = 'button'; confirm.disabled = true
+    confirm.addEventListener('click', () => { if (!completed) return; accepted = true; dialog.close() }); footer.append(confirm)
+    const reasons = { unsupported_format: '不支持的格式', no_extension: '没有扩展名', invalid_document: '文件格式无效', read_error: '无法读取' }
+    const line = text => { const item = document.createElement('li'); item.textContent = text; list.append(item) }
+    async function poll() {
+      try {
+        const state = await window.bookManager.preflightProgress(jobId)
+        if (!active) return
+        if (state.state === 'done' && Array.isArray(state.result) && state.result.length === names.length) {
+          completed = state.result
+          let allowed = 0, rejected = 0
+          completed.forEach((result, index) => {
+            const name = typeof names[index] === 'string' && names[index].length <= 255 && !/[\x00-\x1f\x7f/\\:]/.test(names[index]) ? names[index] : '名称不可显示'
+            line(name)
+            for (const parts of result.directories || []) if (parts.length) line('  📁 ' + parts.join(' / '))
+            for (const entry of result.entries || []) {
+              if (entry.reason) rejected++; else allowed++
+              line('  ' + entry.components.join(' / ') + (entry.reason ? ' — ' + (reasons[entry.reason] || '无法读取') : ' — 可导入'))
+            }
+          })
+          for (const entry of ignored) line('  来源 ' + (Number.isSafeInteger(entry.sourceIndex) && entry.sourceIndex >= 0 ? entry.sourceIndex + 1 : '?') + ' — ' + ({ unsupported: '不支持的来源', no_path: '无法获取来源', invalid: '无效的来源' }[entry.reason] || '无效的来源'))
+          status.textContent = allowed ? '预检完成：可导入 ' + allowed + ' 项，跳过 ' + rejected + ' 项。来源可能变化，实际导入会重新检查。' : '没有可导入文件；不会开始导入。'
+          confirm.disabled = !allowed
+          return
+        }
+        if (state.state === 'failed' || state.state === 'cancelled') { status.textContent = '预检未完成，未导入任何内容。请检查来源后重试。'; return }
+        status.textContent = '正在检查来源：已检查 ' + (Number.isSafeInteger(state.examined) ? state.examined : 0) + ' 个文件。等待文件系统响应…'
+        timer = setTimeout(poll, 300)
+      } catch { if (active) status.textContent = '预检不可用，未导入任何内容。请重试。' }
+    }
+    void poll()
+  })
+}
+
 async function importDropped(drop) {
   if (!libraryId || !drop?.batchId) {
     notice({ title: '无法导入', msg: '来源不可用，请重新拖入或使用选择文件夹菜单。', errorType: 'drop_unavailable' })
@@ -641,8 +693,28 @@ async function importDropped(drop) {
   }
   const currentLibrary = libraryId
   const targetId = Number.isSafeInteger(drop.folderId) ? drop.folderId : selectedFolderId
-  const items = Array.isArray(drop.items) ? drop.items : []
-  const ignored = Array.isArray(drop.ignored) ? drop.ignored : []
+  let items = Array.isArray(drop.items) ? drop.items : []
+  const ignored = Array.isArray(drop.ignored) ? [...drop.ignored] : []
+  {
+    let start
+    try { start = await window.bookManager.preflightDrop(drop.batchId) }
+    catch { await window.bookManager.dropRelease(drop.batchId).catch(() => {}); notice({ title: '预检不可用', msg: '未导入任何内容，请检查来源后重试。', errorType: 'preflight_failed' }); return }
+    if (start.empty) {
+      await window.bookManager.dropRelease(drop.batchId).catch(() => {})
+      await showIgnoredSources(ignored, ask)
+      notice({ title: '没有可导入项目', msg: '没有可导入的文件，未开始导入。', errorType: 'preflight_empty', level: 'warning' })
+      return
+    }
+    if (!start.legacy) {
+      const results = await confirmPreflight(start.jobId, items.map(item => item.displayName), ignored)
+      if (!results) { await window.bookManager.dropRelease(drop.batchId).catch(() => {}); return }
+      items = items.filter((item, index) => {
+        const valid = results[index]?.entries?.some(entry => !entry.reason)
+        if (!valid) ignored.push({ sourceIndex: item.sourceIndex, reason: 'unsupported' })
+        return valid
+      })
+    }
+  }
   if (items.length === 1 && items[0].kind === 'file') {
     await showIgnoredSources(ignored, ask)
     const item = items[0]
@@ -699,7 +771,13 @@ async function importFile() {
   if (!importController) { notice({ title: '书库尚未连接', msg: '请等待书库加载完成后重试。', errorType: 'library_loading' }); return }
   if (importController.restoreIssue) { error(importController.restoreIssue); return }
   const initial = importController.pending?.payload
-  const path = initial?.path || await window.bookManager.selectFile()
+  let path = initial?.path
+  if (!path) {
+    const selected = await window.bookManager.preflightSelect('file')
+    if (!selected) return
+    if (!selected.legacy && !await confirmPreflight(selected.jobId, ['所选文件'])) return
+    path = selected.path
+  }
   if (!path) return
   const originalFolder = selectedFolderId
   const completed = await nameDialog('导入文件', null, path, { importMode: true, initial, controller: importController })
@@ -710,8 +788,10 @@ async function importFile() {
   catch (issue) { console.error(issue); notice({ title: '文件已导入', msg: `${importSummaryText(result)} 列表刷新失败，请刷新书库或重新打开程序。`, errorType: 'import_refresh_failed', level: 'warning' }) }
 }
 async function importFolder() {
-  const path = await window.bookManager.selectFolder('选择要添加的文件夹')
-  if (!path) return
+  const selected = await window.bookManager.preflightSelect('folder')
+  if (!selected) return
+  if (!selected.legacy && !await confirmPreflight(selected.jobId, ['所选文件夹'])) return
+  const path = selected.path
   const text = await promptValue('为文件夹内书籍添加标签', '标签（以逗号分隔，可留空）', '', true)
   if (text === null) return
   const jobId = crypto.randomUUID()

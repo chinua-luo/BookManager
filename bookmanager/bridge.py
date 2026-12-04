@@ -26,6 +26,7 @@ from .importing import ImportProblem, import_file, import_status, target_ids, va
 from .metadata import extract_metadata
 from .naming import NamingValidationError, StructuredFileName, build_structured_file_name, infer_structured_file_name
 from .operation_log import OperationLogger
+from .preflight_jobs import PreflightJobs
 from .diagnostics import diagnostic_scope, record_event, record_exception
 from .responses import response_envelope
 from .store import (
@@ -251,6 +252,7 @@ class BridgeServer(ThreadingHTTPServer):
             raise
         self.operation_logger = OperationLogger(self.library_home)
         self.capabilities: dict[str, bool] = {}
+        self.preflight_jobs = PreflightJobs()
         self._folder_jobs: dict[str, dict[str, Any]] = {}
         self._folder_job_lock = threading.Lock()
         # Cache retention can delete gigabytes; do it after the window is usable.
@@ -567,6 +569,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized(parsed):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
             return
+        if parsed.path.startswith('/api/internal/preflight/'):
+            job_id = validate_request_id(parsed.path.rsplit('/', 1)[-1])
+            try:
+                result = self.server.preflight_jobs.snapshot(job_id)
+            except KeyError:
+                raise ValueError('预检会话不可用') from None
+            self._send_json(HTTPStatus.OK, result)
+            return
         import_match = IMPORT_STATUS_PATTERN.match(parsed.path)
         if import_match:
             store = self.server.open_store()
@@ -645,6 +655,26 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def _handle_post(self, request_path: str, payload: dict[str, Any]) -> None:
+        if request_path.startswith('/api/internal/preflight/'):
+            command = request_path.rsplit('/', 1)[-1]
+            expected = {'jobId', 'sources'} if command == 'register' else {'jobId'}
+            if command not in {'register', 'start', 'cancel', 'release'} or set(payload) != expected:
+                raise ValueError('无效的预检请求')
+            job_id = validate_request_id(payload['jobId'])
+            manager = self.server.preflight_jobs
+            try:
+                if command == 'register':
+                    sources = payload['sources']
+                    if not isinstance(sources, list) or not all(isinstance(source, str) and os.path.isabs(source) and len(source) <= MAX_INPUT_STRING_LENGTH for source in sources):
+                        raise ValueError('无效的预检来源')
+                    manager.register(job_id, sources)
+                elif command == 'start': manager.start(job_id)
+                elif command == 'cancel': manager.cancel(job_id)
+                else: manager.release(job_id)
+            except KeyError:
+                raise ValueError('预检会话不可用') from None
+            self._send_json(HTTPStatus.OK, {'jobId': job_id})
+            return
         if request_path == "/api/undo":
             if set(payload) != {"library_id", "operation_id"} or any(
                 not isinstance(payload[key], str) or not payload[key].strip() or len(payload[key]) > 256

@@ -11,7 +11,7 @@ function harness(result) {
   const make = (tag, text = '') => ({ tag, textContent: text, children: [], append(...nodes) { this.children.push(...nodes) }, setAttribute() {} })
   const document = { createElement: tag => make(tag) }
   const modal = (title, body, opts) => { dialogs.push({title, body, opts}); return { close() {} } }
-  const api = { selectFolder: async () => '/private/source', post: async () => result, get: async () => ({}) }
+  const api = { preflightSelect: async () => ({ path: '/private/source', legacy: true }), post: async () => result, get: async () => ({}) }
   const factory = new Function('document', 'window', 'crypto', 'selectedFolderId', 'promptValue', 'element', 'modal', 'message', 'notice', 'refresh', 'importErrorLines', 'importSummary', 'notificationFromError', 'setInterval', 'clearInterval', 'PROGRESS_POLL_INTERVAL_MS', section + '; return importFolder')
   const run = factory(document, {bookManager: api}, {randomUUID:()=> 'job'}, 4, async()=>'', (tag, cls, text)=>make(tag,text), modal, x=>messages.push(x), x=>notices.push(x), ()=>refreshPending, importErrorLines, ()=>null, ()=>({}), ()=>1, ()=>{}, 100)
   return { run, dialogs, notices, messages, finishRefresh }

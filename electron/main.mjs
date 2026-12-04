@@ -1,5 +1,6 @@
 import { createUndoAction } from './undo-action.mjs'
 import { createDropImports } from './drop-import.mjs'
+import { createPreflightSessions } from './preflight-sessions.mjs'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } from 'electron'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -178,7 +179,7 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(true)
   mainWindow.webContents.on('render-process-gone', (_event, details) => { console.error('Renderer process exited:', details); if (!quitting) reportFatal('renderer', '界面异常', '界面进程意外退出，请重启软件') })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { navigationGeneration++; dropImports.clear() } })
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { navigationGeneration++; dropImports.clear(); preflightSessions.clear() } })
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!bridgeUrl || new URL(targetUrl).origin !== new URL(bridgeUrl).origin) event.preventDefault()
   })
@@ -307,6 +308,35 @@ async function privateDropRequest(pathname, payload) {
   }
 }
 const dropImports = createDropImports({ post: (pathname, payload) => privateDropRequest(pathname, payload), read: pathname => privateDropRequest(pathname) })
+const preflightSessions = createPreflightSessions({ post: (pathname, payload) => privateDropRequest(pathname, payload), read: pathname => privateDropRequest(pathname) })
+ipcMain.handle('preflight:select', async (event, kind) => {
+  if (!isTrustedSender(event, mainWindow, bridgeUrl) || !['file', 'folder'].includes(kind)) throw new Error('预检不可用')
+  const revision = navigationGeneration
+  const selected = await dialog.showOpenDialog(mainWindow, { title: kind === 'file' ? '选择要导入的文件' : '选择要添加的文件夹', properties: kind === 'file' ? ['openFile'] : ['openDirectory', 'createDirectory'] })
+  if (revision !== navigationGeneration || !isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('预检会话已结束')
+  if (selected.canceled || !selected.filePaths[0]) return null
+  const source = selected.filePaths[0]
+  if (process.platform === 'win32') return { path: source, legacy: true }
+  const jobId = await preflightSessions.register([source])
+  if (revision !== navigationGeneration || !isTrustedSender(event, mainWindow, bridgeUrl)) { await preflightSessions.release(jobId); throw new Error('预检会话已结束') }
+  return { path: source, jobId }
+})
+ipcMain.handle('preflight:drop', async (event, batchId) => {
+  if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('预检不可用')
+  const revision = navigationGeneration
+  if (process.platform === 'win32') return { legacy: true }
+  const sources = dropImports.sources(batchId)
+  if (!sources.length) return { empty: true }
+  const jobId = await preflightSessions.register(sources)
+  if (revision !== navigationGeneration || !isTrustedSender(event, mainWindow, bridgeUrl)) { await preflightSessions.release(jobId); throw new Error('预检会话已结束') }
+  return { jobId }
+})
+for (const operation of ['progress', 'cancel', 'release']) {
+  ipcMain.handle('preflight:' + operation, (event, jobId) => {
+    if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('预检不可用')
+    return preflightSessions[operation](jobId)
+  })
+}
 function trustedDrop(event) { if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('导入操作不可用。') }
 for (const [channel, operation] of [
   ['drop:register', 'register'], ['drop:candidate', 'candidate'], ['drop:metadata', 'metadata'],
