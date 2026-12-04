@@ -68,6 +68,71 @@ class DropBackendTests(unittest.TestCase):
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='Articles'").fetchone()[0], 1)
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 1)
 
+    def test_drop_empty_branches_and_button_compatibility(self):
+        source = self.root / 'incoming'
+        (source / 'empty' / 'deep').mkdir(parents=True)
+        (source / 'has' / 'nested' / 'empty').mkdir(parents=True)
+        (source / 'has' / 'nested' / 'book.txt').write_text('book')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        handler = object.__new__(BridgeRequestHandler)
+        root, folders, files, errors = handler._import_folder_tree(store, source, 1, (), skip_empty_branches=True)
+        self.assertEqual((folders, files, errors), (3, 1, []))
+        names = [r[0] for r in store.conn.execute('SELECT name FROM folders WHERE id != 1')]
+        self.assertCountEqual(names, ['incoming', 'has', 'nested'])
+        self.assertIsNotNone(root)
+        empty = self.root / 'all-empty'
+        (empty / 'one' / 'two').mkdir(parents=True)
+        before = store.conn.execute('SELECT COUNT(*) FROM folders').fetchone()[0]
+        self.assertEqual(handler._import_folder_tree(store, empty, 1, (), skip_empty_branches=True), (None, 0, 0, []))
+        self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM folders').fetchone()[0], before)
+        with self.assertRaises(ValueError):
+            handler._import_folder_tree(store, empty, 999999, (), skip_empty_branches=True)
+        _, count, files, _ = handler._import_folder_tree(store, empty, 1, ())
+        self.assertEqual((count, files), (3, 0))
+
+    def test_drop_scan_error_and_cancellation_do_not_create_root(self):
+        source = self.root / 'incoming'
+        (source / 'child').mkdir(parents=True)
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        handler = object.__new__(BridgeRequestHandler)
+        def broken_walk(*args, **kwargs):
+            yield str(source), ['child'], []
+            kwargs['onerror'](PermissionError('unreadable'))
+        with mock.patch('bookmanager.bridge.os.walk', side_effect=broken_walk):
+            with self.assertRaises(PermissionError):
+                handler._import_folder_tree(store, source, 1, (), skip_empty_branches=True)
+        (source / 'child' / 'a.txt').write_text('a')
+        with self.assertRaises(ImportProblem):
+            handler._import_folder_tree(store, source, 1, (), skip_empty_branches=True, cancel_requested=lambda: True)
+        self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM folders').fetchone()[0], 1)
+
+    def test_drop_header_selects_empty_pruning_over_http(self):
+        source = self.root / 'empty'
+        (source / 'child').mkdir(parents=True)
+        server = BridgeServer(('127.0.0.1', 0), self.home, 'token', self.root)
+        server.wait_for_startup_cleanup(5)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for drop in (True, False):
+                headers = {'Authorization': 'Bearer token', 'Content-Type': 'application/json'}
+                if drop:
+                    headers['X-BookManager-Drop'] = '1'
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                conn.request('POST', '/api/import/folder', json.dumps({'path': str(source), 'folderId': 1}), headers)
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                conn.close()
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['data']['folderCount'], 0 if drop else 2)
+                self.assertEqual(result['data'].get('skippedEmpty', False), drop)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_private_diagnostics_and_wrong_library_directory(self):
         source = self.root / 'secret-dir'
         source.mkdir()

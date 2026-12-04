@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import urllib.parse
@@ -913,6 +914,41 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError(f"单次最多导入 {MAX_IMPORT_FILES} 个文件")
         return total_files, total_folders
 
+    def _scan_nonempty_drop_tree(self, source_dir: Path) -> tuple[dict[Path, list[Path]], set[Path], int]:
+        # Scan before creating anything. Errors must not make an unreadable branch
+        # appear empty. The snapshot is best-effort, not a source identity binding.
+        files_by_dir: dict[Path, list[Path]] = {}
+        keep: set[Path] = set()
+        folder_count = 0
+        file_count = 0
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        for directory_text, directory_names, file_names in os.walk(source_dir, topdown=True, followlinks=False, onerror=fail):
+            directory = Path(directory_text)
+            folder_count += 1
+            if folder_count > MAX_IMPORT_FOLDERS:
+                raise ValueError(f"单次最多导入 {MAX_IMPORT_FOLDERS} 个文件夹")
+            directory_names[:] = sorted(name for name in directory_names if not stat.S_ISLNK((directory / name).lstat().st_mode))
+            files = []
+            for name in sorted(file_names):
+                source = directory / name
+                if stat.S_ISREG(source.lstat().st_mode):
+                    files.append(source)
+            file_count += len(files)
+            if file_count > MAX_IMPORT_FILES:
+                raise ValueError(f"单次最多导入 {MAX_IMPORT_FILES} 个文件")
+            files_by_dir[directory] = files
+            if files:
+                current = directory
+                while current not in keep:
+                    keep.add(current)
+                    if current == source_dir:
+                        break
+                    current = current.parent
+        return files_by_dir, keep, file_count
+
     def _import_folder_tree(
         self,
         store: LibraryStore,
@@ -922,8 +958,21 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         *,
         on_progress: Callable[..., None] | None = None,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> tuple[int, int, int, list[str]]:
-        total_files, total_folders = self._scan_folder_tree(source_dir)
+        skip_empty_branches: bool = False,
+    ) -> tuple[int | None, int, int, list[str]]:
+        files_by_dir = None
+        keep: set[Path] = set()
+        if skip_empty_branches:
+            files_by_dir, keep, total_files = self._scan_nonempty_drop_tree(source_dir)
+            total_folders = len(keep)
+            if cancel_requested is not None and cancel_requested():
+                raise ImportProblem('import_cancelled', '已取消导入')
+            if not keep:
+                # Preserve the original target validation even without a write.
+                store.get_folder(parent_id)
+                return None, 0, 0, []
+        else:
+            total_files, total_folders = self._scan_folder_tree(source_dir)
         root_id = store.create_folder(parent_id, source_dir.name)
         folder_ids = {source_dir: root_id}
         folder_count = 1
@@ -955,7 +1004,19 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             progress(examined=examined_file_count, imported=file_count, errorCount=len(errors))
 
         try:
-            for directory_text, directory_names, file_names in os.walk(source_dir, topdown=True, followlinks=False):
+            if files_by_dir is not None:
+                kept_children: dict[Path, list[str]] = {}
+                for child in keep:
+                    if child != source_dir:
+                        kept_children.setdefault(child.parent, []).append(child.name)
+                directories = ((str(directory), sorted(kept_children.get(directory, [])),
+                                [source.name for source in files])
+                               for directory, files in files_by_dir.items() if directory in keep)
+            else:
+                directories = os.walk(source_dir, topdown=True, followlinks=False)
+            for directory_text, directory_names, file_names in directories:
+                if files_by_dir is not None and cancel_requested is not None and cancel_requested():
+                    raise ImportProblem('import_cancelled', '已取消导入，本次未保留任何文件')
                 directory = Path(directory_text)
                 target_id = folder_ids[directory]
                 directory_names[:] = sorted(name for name in directory_names if not (directory / name).is_symlink())
@@ -968,6 +1029,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                         raise ImportProblem('import_cancelled', '已取消导入，本次未保留任何文件')
                     source = directory / name
                     if source.is_symlink() or not source.is_file():
+                        if files_by_dir is not None:
+                            errors.append('文件无法读取或内容无效，已跳过')
                         continue
                     examined_file_count += 1
                     pending.append((source, target_id))
@@ -1006,11 +1069,12 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 normalize_tag_names(payload.get("tags", ())),
                 on_progress=on_progress,
                 cancel_requested=cancel_requested,
+                skip_empty_branches=self.headers.get('X-BookManager-Drop') == '1',
             )
             self._operation_details.update({"folder_count": folder_count, "file_count": file_count, "error_count": len(errors)})
             if job_id is not None:
                 self.server.finish_folder_job(job_id, "done", f"已导入 {file_count} 个文件")
-            self._send_json(HTTPStatus.CREATED, {"folderId": root_id, "folderCount": folder_count, "fileCount": file_count, "errors": errors, "jobId": job_id})
+            self._send_json(HTTPStatus.CREATED, {"folderId": root_id, "folderCount": folder_count, "fileCount": file_count, "errors": errors, "jobId": job_id, **({"skippedEmpty": True} if root_id is None else {})})
         except ImportProblem as exc:
             if job_id is not None:
                 state = "cancelled" if exc.import_error_type == "import_cancelled" else "failed"

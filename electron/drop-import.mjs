@@ -69,7 +69,7 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
         item.started = true
         try {
           const result = await post('/api/import/folder', { path: item.path, folderId: input.folderIds[0], libraryId: input.libraryId, tags: input.tags, jobId: requestId })
-          return { state: result.errors?.length ? 'partial' : 'success' }
+          return { state: result.skippedEmpty === true ? 'skipped' : result.errors?.length ? 'partial' : 'success' }
         } catch (error) {
           // Existing directory cancellation attempts cleanup, but tree-external
           // effects and interrupted cleanup may remain. Never claim skipped.

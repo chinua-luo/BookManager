@@ -60,3 +60,9 @@ test('target rejection after posting permits a corrected target',async()=>{
   await assert.rejects(api.execute(batch.batchId,batch.items[0].itemId,input))
   assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,input)).state,'success')
 })
+
+test('empty folder result is skipped rather than reported successful', async () => {
+  const api=createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>tree,post:async()=>({skippedEmpty:true,errors:[]})})
+  const batch=await api.register([{path:'/tmp/empty',kind:'file'}])
+  assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]})).state,'skipped')
+})
