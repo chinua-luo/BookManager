@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { lstat } from 'node:fs/promises'
+import { safeImportErrors } from './import-details.mjs'
 
 // Paths never leave this main-process registry. The renderer receives opaque IDs.
 export function createDropImports({ post, read, stat = lstat, newId = randomUUID }) {
@@ -69,8 +70,10 @@ export function createDropImports({ post, read, stat = lstat, newId = randomUUID
         item.started = true
         try {
           const result = await post('/api/import/folder', { path: item.path, folderId: input.folderIds[0], libraryId: input.libraryId, tags: input.tags, jobId: requestId })
+          const errors = safeImportErrors(result.errors)
+          if (errors.length) return { state: 'partial', errors }
           if (result.skippedEmpty === true) return { state: 'skipped', reason: 'empty_folder' }
-          return { state: result.errors?.length ? 'partial' : 'success' }
+          return { state: 'success' }
         } catch (error) {
           // Existing directory cancellation attempts cleanup, but tree-external
           // effects and interrupted cleanup may remain. Never claim skipped.

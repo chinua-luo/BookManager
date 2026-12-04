@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createModalManager } from '../src/modal-manager.js'
+import { safeImportErrors } from '../import-details.mjs'
 import { dialogKeyAction, focusTrapTarget } from '../src/dialog-keyboard.js'
 import { userError, businessError, notificationFromError, importSummary, crawlSummary, createFatalReporter } from '../user-errors.mjs'
 
@@ -243,7 +244,7 @@ test('production backend lifecycle rejects missing Python without leaking detail
 
 test('production response boundary handles old and new error shapes and invalid JSON', async () => {
   const source = main.slice(main.indexOf('async function responseJson('), main.indexOf('async function readJson('))
-  const responseJson = new Function('businessError', 'console', 'notificationFromError', `${source}; return responseJson`)(businessError, { error() {} }, notificationFromError)
+  const responseJson = new Function('businessError', 'console', 'notificationFromError', 'safeImportErrors', `${source}; return responseJson`)(businessError, { error() {} }, notificationFromError, safeImportErrors)
   for (const [payload, status] of [[{ error: 'Traceback: secret' }, 400], [{ ok: false, msg: 'private network' }, 200]]) {
     await assert.rejects(responseJson(new Response(JSON.stringify(payload), { status }), '/api/crawl'), error => {
       assert.doesNotMatch(notificationFromError(error).msg, /Traceback|secret/)
@@ -277,12 +278,16 @@ test('backend preflight failures reject startup with the precise fatal reason', 
 
 test('production response boundary unwraps success and preserves structured business warnings', async () => {
   const source = main.slice(main.indexOf('async function responseJson('), main.indexOf('async function readJson('))
-  const responseJson = new Function('businessError', 'console', 'notificationFromError', `${source}; return responseJson`)(businessError, { error() {} }, notificationFromError)
+  const responseJson = new Function('businessError', 'console', 'notificationFromError', 'safeImportErrors', `${source}; return responseJson`)(businessError, { error() {} }, notificationFromError, safeImportErrors)
   const body = { ok: true, level: 'success', error_type: '', msg: '', data: { folders: [{ id: 1 }] }, stats: {} }
   assert.deepEqual(await responseJson(new Response(JSON.stringify(body)), '/api/tree'), body.data)
   const warning = { ok: true, level: 'warning', error_type: 'import_partial', msg: '共 10 个文件，成功导入 5 个，5 个被跳过', data: { fileCount: 5 }, stats: { failed: 5 } }
   const result = await responseJson(new Response(JSON.stringify(warning)), '/api/import/folder')
   assert.equal(importSummary(result).msg, warning.msg)
+  const directory = { ...warning, data: { fileCount: 0, errors: [{components:['/secret'],reason:'read_error'},{components:['good.xyz'],reason:'unsupported_format'}] } }
+  const sanitized = await responseJson(new Response(JSON.stringify(directory)), '/api/import/folder')
+  assert.deepEqual(sanitized.errors, [{components:['项目 1'],reason:'read_error'},{components:['good.xyz'],reason:'unsupported_format'}])
+  assert.doesNotMatch(JSON.stringify(sanitized), /secret/)
   const failure = { ok: false, level: 'error', error_type: 'permission_denied', msg: '无法访问所需文件，请检查文件夹权限', data: null, stats: {} }
   await assert.rejects(responseJson(new Response(JSON.stringify(failure), { status: 400 }), '/api/tree'), error => notificationFromError(error).msg === failure.msg)
   for (const value of [null, [], 'bad envelope']) await assert.rejects(responseJson(new Response(JSON.stringify(value)), '/api/tree'), /BM_NOTICE/)

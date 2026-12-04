@@ -32,6 +32,13 @@ test('wrong library never reaches business post', async () => {
   await assert.rejects(api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'other',folderIds:[1],tags:[]}))
   assert.equal(posts,0)
 })
+test('directory partial retains all safe per-file reasons', async () => {
+  const errors = [{components:['子目录','good.bad'],reason:'unsupported_format'},{components:['/private/path'],reason:'read_error'},{components:['secret'],reason:'/private/exception'}]
+  const api=createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>tree,post:async()=>({errors,skippedEmpty:true})})
+  const batch=await api.register([{path:'/private/dir',kind:'file'}])
+  const result=await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]})
+  assert.equal(result.state,'partial'); assert.equal(result.errors.length,3); assert.deepEqual(result.errors[0],errors[0]); assert.equal(result.errors[1].components[0],'项目 2'); assert.equal(result.errors[2].reason,'import_failed'); assert.doesNotMatch(JSON.stringify(result),/\/private/)
+})
 test('folder partial is preserved and never routes to file import', async () => {
   let route, body
   const api = createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),

@@ -20,7 +20,10 @@ export function createDropFileController(api, libraryId, batchId, itemId) {
         const changed = result.reason === 'library_changed'
         throw businessError({ error_type: changed ? 'library_changed' : 'target_missing', msg: changed ? '书库已变化，本次未导入；请切回原书库或关闭窗口。' : '目标文件夹已失效，本次未导入；请选择其他目标。', level: 'warning' })
       }
-      if (result.state !== 'success' && result.state !== 'existing') throw businessError({ error_type: 'import_failed', msg: '未能导入，请检查来源及目标。', level: 'error' })
+      if (result.state !== 'success' && result.state !== 'existing') {
+        const unsupported = result.reason === 'unsupported_format'
+        throw businessError({ error_type: unsupported ? 'unsupported_format' : 'import_failed', msg: unsupported ? '该文件格式不支持，无法导入书库。' : '未能导入，请检查来源及目标。', level: 'error' })
+      }
       return result
     }
   }

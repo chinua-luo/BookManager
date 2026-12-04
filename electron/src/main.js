@@ -17,6 +17,7 @@ import { normalizeProgress, PROGRESS_POLL_INTERVAL_MS, progressText, shouldStopP
 import { isNavigationKey, nextRowIndex } from './selection.js'
 import { dialogKeyAction, focusTrapTarget, isContextMenuKey } from './dialog-keyboard.js'
 import { createUndoController } from './undo-controller.js'
+import { importErrorLines } from '../import-details.mjs'
 import { acceleratorFromKeyboardEvent, shortcutAction } from './shortcut-capture.js'
 import { createPreviewResourceManager, waitForLayout } from './preview-lifecycle.js'
 import { textPreviewNotice, textPreviewRequest } from './text-preview.js'
@@ -621,7 +622,7 @@ function handleTreeToggle(event) {
   if (!Number.isFinite(id)) return
   if (details.open) expandedFolderIds.add(id); else expandedFolderIds.delete(id)
 }
-async function refresh(select = selectedFolderId, isActive = () => true) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id, isActive); return true }
+async function refresh(select = selectedFolderId, isActive = () => true) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(isActive); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id, isActive); return true }
 
 async function openDefault(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.openDocument(item.id, item.displayName)) message(`已用系统默认方式打开：${item.displayName}`) }
 async function showLocation(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.showLocation(item.id, item.displayName)) message(`已在文件管理器中显示底层文件：${item.displayName}`) }
@@ -679,7 +680,7 @@ async function importDropped(drop) {
         if (result?.state === 'blocked') { view.setItem(item.itemId, 'skipped'); view.setBlocked(); cancelled = true }
         else {
           const state = ['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'].includes(result?.state) ? result.state : 'unknown'
-          view.setItem(item.itemId, state, result?.reason)
+          view.setItem(item.itemId, state, result?.reason, result?.errors)
           if (state === 'unknown') cancelled = true
         }
       }
@@ -758,15 +759,21 @@ async function importFolder() {
   try {
     const result = await window.bookManager.post('/api/import/folder', { path, folderId, tags: text ? text.split(',') : [], jobId })
     running = false; stopPolling(); dialog.close()
-    await refresh(result.folderId)
-    message(`已添加文件夹，导入 ${result.fileCount} 个文件。`)
-    const warning = importSummary(result); if (warning) notice(warning)
+    const lines = importErrorLines(result.errors)
+    if (lines.length) {
+      const details = document.createElement('div'); details.className = 'form-stack'
+      details.append(element('p', 'dialog-hint', `已导入 ${Number.isSafeInteger(result.fileCount) ? result.fileCount : 0} 个文件；${lines.length} 个未导入。`))
+      const list = document.createElement('ul'); for (const line of lines) list.append(element('li', '', line)); details.append(list)
+      modal('文件夹导入结果', details, { wide: true, level: 'warning', buttons: [{ label: '关闭', primary: true, action: close => close() }] })
+    } else if (result.skippedEmpty === true) notice({ title: '文件夹为空', msg: '文件夹内没有文件，未导入内容。', errorType: 'empty_folder', level: 'warning' })
+    else { message(`已添加文件夹，导入 ${result.fileCount} 个文件。`); const warning = importSummary(result); if (warning) notice(warning) }
+    try { await refresh(result.folderId || folderId) } catch { message('导入结果已记录，列表刷新失败，请手动刷新。') }
   } catch (issue) {
     running = false; stopPolling(); dialog.close()
     const info = notificationFromError(issue)
     if (cancelRequested || info.errorType === 'import_cancelled') {
-      message('已取消导入，本次未保留任何文件。')
-      notice({ title: '导入已取消', msg: '已取消导入，本次未保留任何文件。', errorType: 'import_cancelled', level: 'warning' })
+      message('导入已取消，请检查书库中可能保留的内容。')
+      notice({ title: '导入已取消', msg: '已请求取消；部分内容可能保留，请检查书库。', errorType: 'import_cancelled', level: 'warning' })
       return
     }
     throw issue

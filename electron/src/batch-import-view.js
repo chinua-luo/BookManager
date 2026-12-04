@@ -1,4 +1,5 @@
 import { folderTargets } from './folder-targets.js'
+import { importErrorLines } from '../import-details.mjs'
 
 // Presentation only. The caller owns execution, target revalidation and cancellation.
 const LABELS = Object.freeze({ pending: '未执行', running: '正在导入', success: '成功', existing: '已有', failed: '失败', skipped: '跳过', partial: '部分完成', unknown: '结果未知，请检查后重试' })
@@ -86,7 +87,13 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     const counts = Object.fromEntries(Object.keys(LABELS).map(key => [key, 0]))
     for (const entry of entries) counts[entry.state]++
     summary.textContent = '成功 ' + counts.success + '，已有 ' + counts.existing + '，失败 ' + counts.failed + '，跳过 ' + (counts.skipped + ignored.length) + '，部分完成 ' + counts.partial + '，结果未知 ' + counts.unknown + '。'
-    list.replaceChildren(...entries.map(entry => node('li', entry.name + '：' + (entry.reason === 'empty_folder' ? '已跳过：文件夹内没有可导入文件；如需导入，请先添加文件。' : LABELS[entry.state]))))
+    list.replaceChildren(...entries.map(entry => {
+      const label = entry.reason === 'empty_folder' ? '已跳过：文件夹内没有可导入文件；如需导入，请先添加文件。' : entry.reason === 'unsupported_format' ? '失败：不支持的文件格式。' : LABELS[entry.state]
+      const item = node('li', entry.name + '：' + label)
+      const lines = importErrorLines(entry.errors)
+      if (lines.length) { const details = node('ul'); for (const line of lines) details.append(node('li', line)); item.append(details) }
+      return item
+    }))
     const target = targets.find(item => String(item.id) === select.value && !item.missing)
     form.classList.toggle('batch-finished', finished)
     confirm.disabled = submitted || finished || blocked || !entries.length || !target
@@ -117,10 +124,10 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
   })
   render()
   return {
-    setItem(itemId, state, reason) {
+    setItem(itemId, state, reason, errors) {
       const entry = entries.find(item => item.id === itemId)
       if (!entry || !Object.hasOwn(LABELS, state) || finished || TERMINAL.has(entry.state)) return false
-      entry.state = state; entry.reason = state === 'skipped' && reason === 'empty_folder' ? reason : null; render(); return true
+      entry.state = state; entry.reason = (state === 'skipped' && reason === 'empty_folder') || (state === 'failed' && reason === 'unsupported_format') ? reason : null; entry.errors = errors; render(); return true
     },
     finish() { if (entries.some(entry => entry.state === 'running')) return false; finished = true; render(); return true },
     cancelFailed() { if (!finished && cancelRequested) { cancelRequested = false; cancelFailed = true; render() } },

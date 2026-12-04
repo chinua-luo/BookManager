@@ -4,19 +4,20 @@ export function createUndoController({ api, library, changed, refreshView }) {
   let sequence = 0
   let busy = false
   function publish() { changed({ ...current, available: Boolean(current?.operation_id) && !busy, busy }) }
-  async function refresh() {
+  async function refresh(isActive = () => true) {
+    if (!isActive()) return
     const request = ++sequence
     const expected = library()
     current = null
     publish()
     try {
       const result = await api.get('/api/undo')
-      if (request === sequence && library() === expected && result.library_id === expected) {
+      if (isActive() && request === sequence && library() === expected && result.library_id === expected) {
         current = result
         publish()
       }
     } catch (issue) {
-      if (request === sequence) { current = null; publish() }
+      if (isActive() && request === sequence) { current = null; publish() }
       throw issue
     }
   }

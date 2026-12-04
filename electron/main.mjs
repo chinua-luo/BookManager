@@ -16,6 +16,7 @@ import { ensureInstanceIdentity } from './instance-identity.mjs'
 import { createApiBaseResolver } from './api-base.mjs'
 import { createMutationGate, createSensitiveActions, isTrustedSender } from './sensitive-actions.mjs'
 import { businessError, userError, notificationFromError, createFatalReporter } from './user-errors.mjs'
+import { safeImportErrors } from './import-details.mjs'
 import { normalizeFolderPageParams } from './src/pagination.js'
 
 protocol.registerSchemesAsPrivileged([
@@ -125,12 +126,13 @@ async function responseJson(response, pathname) {
   const detail = await response.json().catch(error => { console.error('Invalid bridge response:', error); throw businessError(error, pathname) })
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw businessError('Invalid response envelope', pathname)
   if (!response.ok || detail.ok === false) {
-    console.error('BookManager request failed:', pathname, response.status, detail)
+    console.error('BookManager request failed:', pathname, response.status, pathname === '/api/import/folder' ? '[details redacted]' : detail)
     throw businessError('data' in detail ? detail : detail.msg || detail.error, pathname)
   }
   if (typeof detail.ok === 'boolean' && 'data' in detail) {
     if (detail.data === null || typeof detail.data !== 'object' || Array.isArray(detail.data)) throw businessError('Invalid response data', pathname)
     const data = { ...detail.data }
+    if (pathname === '/api/import/folder') data.errors = safeImportErrors(data.errors)
     if (detail.level === 'warning') data._notification = notificationFromError(businessError(detail, pathname))
     return data
   }
@@ -323,7 +325,7 @@ for (const [channel, operation] of [
       // A posted directory may already have had side effects.
       if (code === 'import_cancelled') return { state: 'partial' }
       if (!code || code === 'import_unknown') return { state: 'unknown' }
-      return { state: 'failed' }
+      return { state: 'failed', reason: code === 'unsupported_format' ? 'unsupported_format' : 'import_failed' }
     })
     if (operation === 'cancel') return mutationGate.normal(run, { cancellation: true })
     return run()

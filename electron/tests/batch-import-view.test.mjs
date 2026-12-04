@@ -47,6 +47,12 @@ test('single-file ignored explanation preserves source order and hides raw paths
   assert.ok(branch.indexOf('await showIgnoredSources(ignored, ask)') < branch.indexOf("await nameDialog('导入文件'"))
 })
 
+test('partial folder displays each safe detail and retains the dialog', () => {
+  const h=setup(); submit(h)
+  h.view.setItem('a','running'); h.view.setItem('a','failed','unsupported_format')
+  h.view.setItem('b','running'); h.view.setItem('b','partial',null,[{components:['子目录','a.xyz'],reason:'unsupported_format'},{components:['/private/secret'],reason:'read_error'},{components:['b'],reason:'invalid_document'}]); h.view.finish()
+  const text=h.root.allText(); assert.match(text,/不支持的文件格式/); assert.match(text,/子目录 \/ a.xyz/); assert.match(text,/项目 2：无法读取/); assert.match(text,/b：文件内容无效/); assert.doesNotMatch(text,/\/private/); assert.equal(h.view.completionText(),null)
+})
 test('batch view uses the same safe per-source reason labels', () => {
   const data = source(); data.ignored = [{ sourceIndex: 0, reason: 'invalid', path: '/secret' }, { sourceIndex: 3, reason: 'no_path' }, { sourceIndex: 4, reason: 'unsupported' }, null]
   const text = setup(data).root.allText()
