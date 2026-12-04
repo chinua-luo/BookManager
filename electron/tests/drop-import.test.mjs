@@ -50,8 +50,8 @@ test('posted directory cancellation is partial; unstarted work is skipped', asyn
   const input={libraryId:'lib',folderIds:[1],tags:[]}
   const running=api.execute(batch.batchId,batch.items[0].itemId,input)
   await gate;await api.cancel(batch.batchId)
-  assert.equal((await running).state,'partial')
-  assert.equal((await api.execute(batch.batchId,batch.items[1].itemId,input)).state,'skipped')
+  assert.deepEqual(await running, {state:'partial'})
+  assert.deepEqual(await api.execute(batch.batchId,batch.items[1].itemId,input), {state:'skipped'})
 })
 test('target rejection after posting permits a corrected target',async()=>{
   let calls=0
@@ -64,5 +64,13 @@ test('target rejection after posting permits a corrected target',async()=>{
 test('empty folder result is skipped rather than reported successful', async () => {
   const api=createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>tree,post:async()=>({skippedEmpty:true,errors:[]})})
   const batch=await api.register([{path:'/tmp/empty',kind:'file'}])
-  assert.equal((await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]})).state,'skipped')
+  assert.deepEqual(await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]}), {state:'skipped',reason:'empty_folder'})
+})
+
+test('only explicit true skippedEmpty yields empty folder reason', async () => {
+  for (const skippedEmpty of [false, null, 'true', undefined]) {
+    const api=createDropImports({stat:async()=>({isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false}),read:async()=>tree,post:async()=>({skippedEmpty,errors:[]})})
+    const batch=await api.register([{path:'/tmp/dir',kind:'file'}])
+    assert.deepEqual(await api.execute(batch.batchId,batch.items[0].itemId,{libraryId:'lib',folderIds:[1],tags:[]}), {state:'success'})
+  }
 })
