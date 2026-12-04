@@ -973,8 +973,6 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 return None, 0, 0, []
         else:
             total_files, total_folders = self._scan_folder_tree(source_dir)
-        root_id = store.create_folder(parent_id, source_dir.name)
-        folder_ids = {source_dir: root_id}
         folder_count = 1
         file_count = 0
         examined_file_count = 0
@@ -984,8 +982,6 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         def progress(**fields: object) -> None:
             if on_progress is not None:
                 on_progress(**fields)
-
-        progress(totalFiles=total_files, folderCount=total_folders, examined=0, imported=0, errorCount=0)
 
         def flush_batch() -> None:
             nonlocal file_count
@@ -1003,7 +999,15 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                         errors.append('文件无法读取或内容无效，已跳过')
             progress(examined=examined_file_count, imported=file_count, errorCount=len(errors))
 
+        root_id = store.create_folder(parent_id, source_dir.name)
+        # Keep the button path’s historical callback behavior; the drop path
+        # includes initialization and its first callback in best-effort cleanup.
+        if not skip_empty_branches:
+            progress(totalFiles=total_files, folderCount=total_folders, examined=0, imported=0, errorCount=0)
         try:
+            folder_ids = {source_dir: root_id}
+            if skip_empty_branches:
+                progress(totalFiles=total_files, folderCount=total_folders, examined=0, imported=0, errorCount=0)
             if files_by_dir is not None:
                 kept_children: dict[Path, list[str]] = {}
                 for child in keep:

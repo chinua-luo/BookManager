@@ -108,6 +108,38 @@ class DropBackendTests(unittest.TestCase):
             handler._import_folder_tree(store, source, 1, (), skip_empty_branches=True, cancel_requested=lambda: True)
         self.assertEqual(store.conn.execute('SELECT COUNT(*) FROM folders').fetchone()[0], 1)
 
+    def test_drop_initial_progress_failure_cleans_root_and_preserves_button_behavior(self):
+        source = self.root / 'incoming'
+        source.mkdir()
+        (source / 'a.txt').write_text('a')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        handler = object.__new__(BridgeRequestHandler)
+        def fail(**fields):
+            raise RuntimeError('progress failed')
+        with self.assertRaisesRegex(RuntimeError, 'progress failed'):
+            handler._import_folder_tree(store, source, 1, (), on_progress=fail, skip_empty_branches=True)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 0)
+        # Preserve existing button behavior, including this historical limitation.
+        with self.assertRaisesRegex(RuntimeError, 'progress failed'):
+            handler._import_folder_tree(store, source, 1, (), on_progress=fail)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 1)
+
+    def test_drop_cleanup_failure_propagates_and_can_leave_root(self):
+        source = self.root / 'incoming'
+        source.mkdir()
+        (source / 'a.txt').write_text('a')
+        store = LibraryStore(self.home, run_maintenance=False)
+        self.addCleanup(store.close)
+        handler = object.__new__(BridgeRequestHandler)
+        def fail(**fields):
+            raise RuntimeError('progress failed')
+        with mock.patch.object(store, 'delete_folder', side_effect=OSError('cleanup failed')):
+            with self.assertRaisesRegex(OSError, 'cleanup failed') as raised:
+                handler._import_folder_tree(store, source, 1, (), on_progress=fail, skip_empty_branches=True)
+        self.assertIsInstance(raised.exception.__context__, RuntimeError)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM folders WHERE name='incoming'").fetchone()[0], 1)
+
     def test_drop_header_selects_empty_pruning_over_http(self):
         source = self.root / 'empty'
         (source / 'child').mkdir(parents=True)
