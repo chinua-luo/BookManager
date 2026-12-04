@@ -5,6 +5,18 @@ const LABELS = Object.freeze({ pending: '未执行', running: '正在导入', su
 const REASONS = Object.freeze({ no_path: '无法获取来源，请使用选择文件或选择文件夹方式重试。', unsupported: '不支持的来源类型。', invalid: '无法处理此项目。' })
 const TERMINAL = new Set(['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'])
 
+export function ignoredSourceText(item) {
+  const index = item?.sourceIndex
+  const label = Number.isSafeInteger(index) && index >= 0 && index < Number.MAX_SAFE_INTEGER ? '来源 ' + (index + 1) : '忽略的来源'
+  const reason = item?.reason
+  return label + '：' + (Object.hasOwn(REASONS, reason) ? REASONS[reason] : REASONS.invalid)
+}
+
+// Share the same safe per-item labels with the single-file confirmation path.
+export async function showIgnoredSources(ignored, ask) {
+  if (ignored.length) await ask('忽略的来源', ignored.map(ignoredSourceText).join('；'))
+}
+
 function safeName(value, index) {
   return typeof value === 'string' && value && !/[\/\x00-\x1f\x7f]/.test(value) && !/^(?:[a-zA-Z]:|\\\\)/.test(value) && value !== '.' && value !== '..' && value.length <= 255 ? value : '项目 ' + (index + 1)
 }
@@ -47,8 +59,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
   const ignoredList = node('ul')
   if (!ignored.length) ignoredList.append(node('li', '无'))
   ignored.forEach(item => {
-    const label = Number.isSafeInteger(item.sourceIndex) && item.sourceIndex >= 0 ? '来源 ' + (item.sourceIndex + 1) : '忽略的来源'
-    ignoredList.append(node('li', label + '：' + (Object.hasOwn(REASONS, item.reason) ? REASONS[item.reason] : REASONS.invalid)))
+    ignoredList.append(node('li', ignoredSourceText(item)))
   })
   ignoredSection.append(ignoredList)
   const queue = node('section'); queue.append(node('h3', '导入进度'))

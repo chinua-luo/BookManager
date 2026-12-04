@@ -1,5 +1,5 @@
 import { viewerLoader } from './viewer-loader.js'
-import { createBatchImportView } from './batch-import-view.js'
+import { createBatchImportView, showIgnoredSources } from './batch-import-view.js'
 import { createDropFileController } from './drop-file-controller.js'
 import { createDjvuPreview, isDjvuExtension } from './djvu-preview.js'
 import { bindFileActivation } from './file-activation.js'
@@ -642,7 +642,7 @@ async function importDropped(drop) {
   const items = Array.isArray(drop.items) ? drop.items : []
   const ignored = Array.isArray(drop.ignored) ? drop.ignored : []
   if (items.length === 1 && items[0].kind === 'file') {
-    if (ignored.length) await ask('忽略的来源', '有来源无法识别或没有可用路径，已忽略。文件夹路径不可用时，请使用“选择文件夹导入”。')
+    await showIgnoredSources(ignored, ask)
     const item = items[0]
     const controller = createDropFileController(window.bookManager, currentLibrary, drop.batchId, item.itemId)
     try {

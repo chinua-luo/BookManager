@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createBatchImportView } from '../src/batch-import-view.js'
+import { createBatchImportView, showIgnoredSources } from '../src/batch-import-view.js'
+import { readFileSync } from 'node:fs'
 
 class Node {
   constructor(tag, doc) { this.tag = tag; this.ownerDocument = doc; this.children = []; this.listeners = {}; this.value = ''; this.textContent = ''; this.disabled = false; this.attributes = {} }
@@ -21,6 +22,37 @@ function setup(value = source()) {
   return { root, view, confirmed, cancelled, form, confirm: buttons[0], cancel: buttons[1], select: root.find('select'), tags: root.find('input') }
 }
 function submit(h) { h.form.listeners.submit({ preventDefault() {} }) }
+
+test('single-file ignored explanation preserves source order and hides raw paths', async () => {
+  const calls = []
+  const ignored = [
+    { sourceIndex: 0, reason: 'invalid', path: '/private/source-one' },
+    { sourceIndex: 2, reason: 'no_path', path: '/private/source-two' },
+    { sourceIndex: 5, reason: 'unsupported', path: '/private/source-three' },
+    { sourceIndex: -1, reason: '/private/unknown' }
+  ]
+  await showIgnoredSources(ignored, async (...args) => { calls.push(args); return false })
+  assert.equal(calls.length, 1); assert.equal(calls[0][0], '忽略的来源')
+  const text = calls[0][1]
+  const labels = ['来源 1：无法处理此项目。', '来源 3：无法获取来源', '来源 6：不支持的来源类型。', '忽略的来源：无法处理此项目。']
+  let previous = -1
+  for (const label of labels) { const index = text.indexOf(label); assert.ok(index > previous, label); previous = index }
+  assert.match(text, /选择文件夹方式重试/)
+  assert.doesNotMatch(text, /private|source-one|source-two|source-three/)
+  await showIgnoredSources([], async () => { assert.fail('no ignored items should not prompt') })
+  // Verify the production single-file branch invokes the tested prompt before the existing form.
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const branch = main.slice(main.indexOf("if (items.length === 1 && items[0].kind === 'file')"), main.indexOf("  const content = element('div', 'form-stack')", main.indexOf("if (items.length === 1 && items[0].kind === 'file')")))
+  assert.ok(branch.indexOf('await showIgnoredSources(ignored, ask)') >= 0)
+  assert.ok(branch.indexOf('await showIgnoredSources(ignored, ask)') < branch.indexOf("await nameDialog('导入文件'"))
+})
+
+test('batch view uses the same safe per-source reason labels', () => {
+  const data = source(); data.ignored = [{ sourceIndex: 0, reason: 'invalid', path: '/secret' }, { sourceIndex: 3, reason: 'no_path' }, { sourceIndex: 4, reason: 'unsupported' }, null]
+  const text = setup(data).root.allText()
+  assert.match(text, /来源 1：无法处理此项目/); assert.match(text, /来源 4：无法获取来源/); assert.match(text, /来源 5：不支持的来源类型/)
+  assert.match(text, /忽略的来源：无法处理此项目/); assert.doesNotMatch(text, /secret/)
+})
 
 test('one confirmation freezes common target and labels', () => {
   const h = setup(); h.select.value = '1'; h.tags.value = '历史, 小说'; submit(h); submit(h)
