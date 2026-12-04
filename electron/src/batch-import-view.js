@@ -18,12 +18,16 @@ export async function showIgnoredSources(ignored, ask) {
 }
 
 // Keep the dialog available until refresh and the result are both known.
-export async function settleBatchImport({ view, refresh, endRunning, cancelled, close, notify }) {
-  let refreshed = false
-  try { refreshed = (await refresh()) === true } catch {}
+export async function settleBatchImport({ view, refresh, endRunning, cancelled, close, notify, timeoutMs = 10000 }) {
+  let active = true, timer
+  let refreshed = false, timedOut = false
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(() => { active = false; timedOut = true; resolve(false) }, timeoutMs) })
+    refreshed = (await Promise.race([Promise.resolve().then(() => refresh(() => active)), timeout])) === true
+  } catch {} finally { active = false; clearTimeout(timer) }
   endRunning()
   view.finish()
-  if (!refreshed) { notify('导入结果已记录；列表刷新失败，请手动刷新。'); return }
+  if (!refreshed) { view.setRefreshIssue?.(timedOut); notify(timedOut ? '导入结果已记录；列表刷新超时，请手动刷新。' : '导入结果已记录；列表刷新失败，请手动刷新。'); return }
   const text = view.completionText()
   if (text && !cancelled()) { close(); notify(text) }
 }
@@ -50,7 +54,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
   const targets = folderTargets(tree, ids)
   const entries = items.map((item, index) => ({ id: item.itemId, name: safeName(item.displayName, index), state: 'pending' }))
   if (new Set(entries.map(item => item.id)).size !== entries.length) throw new Error('Duplicate item id')
-  let submitted = false, finished = false, cancelRequested = false, cancelFailed = false, blocked = false, sideEffects = false
+  let submitted = false, finished = false, cancelRequested = false, cancelFailed = false, blocked = false, sideEffects = false, refreshIssue = null
   const form = node('form', null, 'form-stack')
   const targetLabel = node('label', '共同目标文件夹')
   const select = node('select', null, 'dialog-select'); select.setAttribute('aria-label', '共同目标文件夹')
@@ -82,8 +86,9 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     const counts = Object.fromEntries(Object.keys(LABELS).map(key => [key, 0]))
     for (const entry of entries) counts[entry.state]++
     summary.textContent = '成功 ' + counts.success + '，已有 ' + counts.existing + '，失败 ' + counts.failed + '，跳过 ' + (counts.skipped + ignored.length) + '，部分完成 ' + counts.partial + '，结果未知 ' + counts.unknown + '。'
-    list.replaceChildren(...entries.map(entry => node('li', entry.name + '：' + LABELS[entry.state])))
+    list.replaceChildren(...entries.map(entry => node('li', entry.name + '：' + (entry.reason === 'empty_folder' ? '已跳过：文件夹内没有可导入文件；如需导入，请先添加文件。' : LABELS[entry.state]))))
     const target = targets.find(item => String(item.id) === select.value && !item.missing)
+    form.classList.toggle('batch-finished', finished)
     confirm.disabled = submitted || finished || blocked || !entries.length || !target
     select.disabled = submitted || finished; tags.disabled = submitted || finished
     if (blocked) notice.textContent = sideEffects ? '书库或目标文件夹已变化，请重新开始。已成功的项目会保留；article 标签可能在其他位置创建或更新 Articles 镜像，请检查书库。' : '书库或目标文件夹已变化，请重新开始。已成功的项目会保留。'
@@ -94,6 +99,7 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
     else if (!entries.length) notice.textContent = '没有有效项目，不会开始导入。'
     else if (!target) notice.textContent = '目标文件夹已失效，请重新选择。'
     else notice.textContent = '已有镜像保留名称、备注和标签；已成功的项目不会因后续失败而撤销。'
+    if (refreshIssue) notice.textContent += refreshIssue === 'timeout' ? ' 列表刷新超时，请关闭后手动刷新。' : ' 列表刷新失败，请关闭后手动刷新。'
     cancel.textContent = finished ? '关闭' : submitted ? '取消导入' : '取消'
     cancel.disabled = cancelRequested && !finished
   }
@@ -111,13 +117,14 @@ export function createBatchImportView(root, { folders, targetId, items, ignored 
   })
   render()
   return {
-    setItem(itemId, state) {
+    setItem(itemId, state, reason) {
       const entry = entries.find(item => item.id === itemId)
       if (!entry || !Object.hasOwn(LABELS, state) || finished || TERMINAL.has(entry.state)) return false
-      entry.state = state; render(); return true
+      entry.state = state; entry.reason = state === 'skipped' && reason === 'empty_folder' ? reason : null; render(); return true
     },
     finish() { if (entries.some(entry => entry.state === 'running')) return false; finished = true; render(); return true },
     cancelFailed() { if (!finished && cancelRequested) { cancelRequested = false; cancelFailed = true; render() } },
+    setRefreshIssue(timedOut) { refreshIssue = timedOut ? 'timeout' : 'failed'; render() },
     setBlocked() { blocked = true; render() },
     setSideEffects() { sideEffects = true; render() },
     markUncertain() { for (const entry of entries) { if (entry.state === 'running') entry.state = 'unknown'; else if (entry.state === 'pending') entry.state = 'skipped' } render() },

@@ -4,7 +4,7 @@ import { createBatchImportView, showIgnoredSources, settleBatchImport } from '..
 import { readFileSync } from 'node:fs'
 
 class Node {
-  constructor(tag, doc) { this.tag = tag; this.ownerDocument = doc; this.children = []; this.listeners = {}; this.value = ''; this.textContent = ''; this.disabled = false; this.attributes = {} }
+  constructor(tag, doc) { this.tag = tag; this.ownerDocument = doc; this.children = []; this.listeners = {}; this.value = ''; this.textContent = ''; this.disabled = false; this.attributes = {}; this.classList = { values: new Set(), toggle(name, force) { if (force) this.values.add(name); else this.values.delete(name) }, contains(name) { return this.values.has(name) } } }
   append(...nodes) { for (const node of nodes) { this.children.push(node); if (this.tag === 'select' && (node.selected || !this.value)) this.value = node.value } }
   replaceChildren(...nodes) { this.children = nodes }
   setAttribute(k, v) { this.attributes[k] = v }
@@ -179,4 +179,51 @@ test('refresh failure retains dialog, never exposes error, and reports refresh i
 test('unexpected interruption preserves success and marks running unknown', () => {
   const h=setup({...source(), ignored: []}); submit(h); h.view.setItem('a','success'); h.view.setItem('b','running'); h.view.markUncertain(); h.view.finish()
   assert.match(h.root.allText(), /文件.pdf：成功/); assert.match(h.root.allText(), /结果未知/); assert.equal(h.view.completionText(), null)
+})
+
+// Exercise the real renderer importDropped function with the real view/controller,
+// replacing only platform I/O and modal DOM. No Electron or library is started.
+function rendererHarness({ results = [{state:'success'}, {state:'existing'}], refresh = async () => true } = {}) {
+  const sourceCode = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const body = sourceCode.slice(sourceCode.indexOf('async function importDropped(drop) {'), sourceCode.indexOf("window.bookManager.onDropImport(drop =>"))
+  let root, closed = 0, released = 0, messages = [], calls = 0
+  const bridge = { dropExecute: async () => results[calls++], dropRelease: async () => { released++ }, dropCancel: async () => {} }
+  const modal = (_title, content, opts) => { root = content; return { close() { if (opts.canDismiss()) { closed++; opts.onDismiss() } } } }
+  const load = new Function('window','element','modal','createBatchImportView','settleBatchImport','readImportTree','findFolder','refresh','message','tree',
+    'const libraryId="lib", selectedFolderId=2; ' + body + '; return importDropped')
+  const importDropped = load({ bookManager: bridge }, () => document.createElement('div'), modal, createBatchImportView,
+    options => settleBatchImport({...options, timeoutMs: 5}), async () => {}, () => true, refresh, text => messages.push(text), source().folders)
+  return { importDropped, get root() { return root }, get closed() { return closed }, get released() { return released }, messages }
+}
+const tick = () => new Promise(resolve => setTimeout(resolve, 15))
+test('production batch callback closes only clean refreshed results and releases', async () => {
+  const h = rendererHarness(); await h.importDropped({...source(), batchId:'batch', folderId:2, ignored:[]})
+  h.root.find('form').listeners.submit({preventDefault(){}}); await tick()
+  assert.equal(h.closed, 1); assert.equal(h.released, 1); assert.match(h.messages[0], /成功 1，已有 1/)
+})
+test('production batch callback times out and preserves results; late refresh cannot close', async () => {
+  let release, guard
+  const h = rendererHarness({refresh: (_id, isActive) => { guard = isActive; return new Promise(resolve => { release = resolve }) }})
+  await h.importDropped({...source(), batchId:'batch', folderId:2, ignored:[]}); h.root.find('form').listeners.submit({preventDefault(){}})
+  await tick(); assert.equal(h.closed, 0); assert.equal(h.root.find('form').classList.contains('batch-finished'), true)
+  assert.match(h.root.allText(), /文件.pdf：成功/); assert.match(h.root.allText(), /刷新超时/); assert.match(h.messages[0], /刷新超时/); assert.equal(guard(), false)
+  release(true); await tick(); assert.equal(h.closed, 0); assert.equal(h.released, 0)
+})
+test('production batch explains confirmed empty folder without treating cancel skip as empty', async () => {
+  const h = rendererHarness({results:[{state:'skipped',reason:'empty_folder'}, {state:'skipped'}]})
+  await h.importDropped({...source(), batchId:'batch', folderId:2, ignored:[]}); h.root.find('form').listeners.submit({preventDefault(){}}); await tick()
+  assert.equal(h.closed, 0); assert.match(h.root.allText(), /没有可导入文件/); assert.equal((h.root.allText().match(/没有可导入文件/g) || []).length, 1)
+  assert.match(h.root.allText(), /成功 0，已有 0/); assert.equal(h.root.find('form').classList.contains('batch-finished'), true)
+})
+
+test('production refresh ignores tree completion after its batch deadline', async () => {
+  const code = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const definition = code.slice(code.indexOf('async function refresh(select ='), code.indexOf('async function openDefault', code.indexOf('async function refresh(select =')))
+  let release, active = true, changed = 0
+  const window = { bookManager: { tree: () => new Promise(resolve => { release = resolve }) } }
+  const factory = new Function('window','refreshRequests','undoController','folderTree','renderTree','findFolder','selectFolder',
+    'let selectedFolderId=2, libraryId="lib", tree=[]; ' + definition + '; return refresh')
+  const refresh = factory(window, { begin: () => 1, isCurrent: () => true }, { refresh: async () => {} }, { replaceChildren: () => changed++ }, () => [], () => true, async () => true)
+  const pending = refresh(undefined, () => active); active = false; release({libraryId:'lib',folders:[]})
+  assert.equal(await pending, false); assert.equal(changed, 0)
 })

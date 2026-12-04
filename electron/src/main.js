@@ -583,12 +583,13 @@ function scheduleLoadMoreCheck() {
     if (wantsMore) loadMoreItems().catch(error)
   })
 }
-async function selectFolder(id) {
+async function selectFolder(id, isActive = () => true) {
   const request = folderRequests.begin()
   pageRequests.invalidate()
   pagination = { ...createPaginationState(id), folderToken: request }
   setSelectedItem(null); clearContentSelection(); previewCoordinator.invalidate(); expandAncestors(id)
   const payload = await window.bookManager.folderPage(id, 0, PAGE_SIZE)
+  if (!isActive()) return false
   if (!folderRequests.isCurrent(request)) return false
   selectedFolderId = id; markTreeSelection()
   contentTitle.textContent = payload.folder.name; contentList.replaceChildren()
@@ -620,7 +621,7 @@ function handleTreeToggle(event) {
   if (!Number.isFinite(id)) return
   if (details.open) expandedFolderIds.add(id); else expandedFolderIds.delete(id)
 }
-async function refresh(select = selectedFolderId) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(); if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id); return true }
+async function refresh(select = selectedFolderId, isActive = () => true) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id, isActive); return true }
 
 async function openDefault(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.openDocument(item.id, item.displayName)) message(`已用系统默认方式打开：${item.displayName}`) }
 async function showLocation(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.showLocation(item.id, item.displayName)) message(`已在文件管理器中显示底层文件：${item.displayName}`) }
@@ -678,14 +679,14 @@ async function importDropped(drop) {
         if (result?.state === 'blocked') { view.setItem(item.itemId, 'skipped'); view.setBlocked(); cancelled = true }
         else {
           const state = ['success', 'existing', 'failed', 'skipped', 'partial', 'unknown'].includes(result?.state) ? result.state : 'unknown'
-          view.setItem(item.itemId, state)
+          view.setItem(item.itemId, state, result?.reason)
           if (state === 'unknown') cancelled = true
         }
       }
     } catch {
       view.markUncertain()
     } finally {
-      await settleBatchImport({ view, refresh, endRunning: () => { running = false; finished = true }, cancelled: () => cancelled, close: () => dialog.close(), notify: message })
+      await settleBatchImport({ view, refresh: isActive => refresh(undefined, isActive), endRunning: () => { running = false; finished = true }, cancelled: () => cancelled, close: () => dialog.close(), notify: message })
     }
   }
   view = createBatchImportView(content, { folders: tree, targetId, items, ignored }, { onConfirm: values => { void run(values) }, onCancel: () => { void cancel() } })
