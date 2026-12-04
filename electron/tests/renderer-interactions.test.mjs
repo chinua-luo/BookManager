@@ -129,6 +129,15 @@ test('truncated search results are explained in the status bar', () => {
   assert.match(renderer, /结果过多，请细化搜索条件/)
 })
 
+test('save menu labels keep the existing action and shortcut mapping', () => {
+  const toolbar = section(html, '<nav id="app-menu"', '</nav>')
+  assert.match(toolbar, /data-action="save-text">保存改动<\/button>/)
+  const menu = section(main, 'function installApplicationMenu()', "ipcMain.handle('bridge:tree'")
+  assert.ok(menu.includes("{ label: '保存改动', click: action('save-text') }"))
+  assert.ok(renderer.includes("if (name === 'save-text') return saveOpenCacheChanges()"))
+  assert.ok(renderer.includes("['save-text', '保存打开缓存改动']"))
+})
+
 test('only renderer owns the context menu and application menu remains', () => {
   assert.doesNotMatch(main, /ui:context-menu|function showContextMenu/);
   assert.match(main, /function installApplicationMenu\(/);

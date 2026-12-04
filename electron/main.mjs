@@ -245,7 +245,7 @@ function installApplicationMenu() {
       ]
     },
     { label: '按规则重命名', click: action('rename-selected') },
-    { label: '保存打开缓存改动', click: action('save-text') },
+    { label: '保存改动', click: action('save-text') },
     { label: '爬取系列', click: action('crawl') },
     {
       label: '设置',
