@@ -1,13 +1,13 @@
 # 导入预检：macOS 实现与 Windows 移植记录
 
-本文记录提交 `08e3149` 的源码行为和移植线索，不代表验收报告；后续改动应重新核对。这里的“macOS”指在 macOS 上具备所需 POSIX 描述符接口的执行环境，能力检测也可能允许其他 POSIX 系统。阶段 0 尚未签收，Finder 原始选择的来源身份绑定及真实 IPC 攻击验证均未证明。
+本文记录提交 `08e3149` 与 `37c504d` 的源码行为和移植线索，不代表验收报告；后续改动应重新核对。这里的“macOS”指在 macOS 上具备所需 POSIX 描述符接口的执行环境，能力检测也可能允许其他 POSIX 系统。阶段 0 尚未签收，Finder 原始选择的来源身份绑定及真实 IPC 攻击验证均未证明。
 
 ## 入口与界面
 
 - **选择文件**：`electron/src/main.js` 的 `importFile` 调用 `preflightSelect('file')`，非 Windows 且没有旧待确认请求时，先展示预检，允许继续后才打开命名/目标表单。已有 pending 请求直接进入原确认流程，避免新扫描拦住回执查询。
 - **选择文件夹**：`preflightSelect('folder')` 后显示预检；允许继续才询问标签，之后调用原文件夹导入接口。
-- **拖入文件或目录**：先经既有主进程登记并以 batch ID 关联来源，`preflightDrop` 汇总扫描。预检结果按顶层显示层级、可导入文件及固定拒绝原因，至少一个可用文件才启用继续；无有效登记来源时展示忽略项。继续后过滤无可用文件的顶层项，再走单文件表单或原批量确认。过滤顶层项后的说明可能以通用“不支持的来源”显示；更细的原因在预检清单中。
-- 预检面板列出检查数量，未知总数不显示百分比；纯空或所有项目不合格时均显示“没有可导入文件”，逐项拒绝原因显示于列表。读取/遍历导致任务失败时显示“预检未完成”，不会当成确认成功。**当前界面没有为纯空、全部不可读等所有情况分别设计专用总结文案。**
+- **拖入文件或目录**：先经既有主进程登记并以 batch ID 关联来源，`preflightDrop` 汇总扫描。预检结果将有效来源和登记时忽略项按原始来源序号合并显示，并列出层级、可导入文件及固定拒绝原因；至少一个可用文件才启用继续，无有效登记来源时展示忽略项。继续后过滤无可用文件的顶层项，再走单文件表单或原批量确认；过滤项按来源顺序保留不支持格式、无扩展名、损坏、读取错误及空目录等原因。同一顶层目录的多种原因会分别列出。
+- 预检面板列出检查数量，未知总数不显示百分比；纯空或所有项目不合格时均显示“没有可导入文件”，空目录显示“文件夹为空或没有文件”，逐项拒绝原因显示于列表。顶层来源消失或不可读取作为该项 `read_error`，其他来源仍可继续检查；目录遍历不完整或系统资源耗尽导致整个任务失败时显示“预检未完成”，不会当成确认成功。**当前界面没有为纯空、全部不可读等所有情况分别设计专用总结文案。**
 - 预检是时点建议而不是导入清单快照：确认后目录执行会再次扫描，源文件可能发生变化，最终结果以执行结果为准。
 
 ## IPC、任务与隐私
@@ -20,7 +20,7 @@
 
 ## 描述符扫描与限制
 
-`bookmanager/import_preflight.py` 的 `_capable` 检查 `os.open` 的 `dir_fd`、`os.scandir(fd)` 和 `O_NOFOLLOW`、`O_DIRECTORY`、`O_NONBLOCK`。`scan` 打开根对象，遍历时从已打开父目录按子名称相对打开，并用 `fstat` 检查文件类型；不把软链接当普通文件。根的路径解析以及执行阶段的重新打开不建立原始 Finder 来源身份。目录无法读取会使预检不完整；文件级读取问题可显示 `read_error`。
+`bookmanager/import_preflight.py` 的 `_capable` 检查 `os.open` 的 `dir_fd`、`os.scandir(fd)` 和 `O_NOFOLLOW`、`O_DIRECTORY`、`O_NONBLOCK`。`scan` 打开根对象，遍历时从已打开父目录按子名称相对打开，并用 `fstat` 检查文件类型；不把软链接当普通文件。根的路径解析以及执行阶段的重新打开不建立原始 Finder 来源身份。顶层打开失败和文件级读取问题可显示单项 `read_error`；目录遍历不完整、无法获取目录项状态或系统级资源耗尽使整个任务不完整。
 
 执行限制：最多 10,000 文件、5,000 目录、深度 64、120 秒、结果预算 4 MiB；EPUB 文件大小上限 64 MiB、成员上限 10,000 和中央目录上限 4 MiB，另用共享解压大小上限。触及预算按不完整处理，不静默标为成功；这些检查并不能对阻塞 I/O 施加硬实时期限。
 
@@ -38,6 +38,6 @@
 
 在本机执行下列定向测试，使用测试创建的临时样本而非用户书库：
 
-`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_import_preflight tests.test_preflight_bridge -q`：13 项通过；其中桥测试启动临时后端，测试期间守卫 `open_store`。
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_import_preflight tests.test_preflight_bridge -q`：16 项通过；其中桥测试启动临时后端，测试期间守卫 `open_store`。
 
-在 `electron` 目录执行 `node --test tests/preflight-entrypoints.test.mjs tests/preflight-sessions.test.mjs tests/preflight-view.test.mjs`：9 项通过；包含入口逻辑、模拟会话和模拟 DOM。**这些不是 Finder 拖入、真实 GUI 或真实 IPC 攻击验收；Windows 运行未验证。**
+在 `electron` 目录执行 `node --test tests/preflight-entrypoints.test.mjs tests/preflight-sessions.test.mjs tests/preflight-view.test.mjs`：11 项通过；包含入口逻辑、模拟会话和模拟 DOM。**这些不是 Finder 拖入、真实 GUI 或真实 IPC 攻击验收；Windows 运行未验证。**
