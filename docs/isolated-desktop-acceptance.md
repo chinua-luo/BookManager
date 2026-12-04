@@ -8,7 +8,7 @@
 
 ```bash
 set -euo pipefail
-unset BOOK_MANAGER_HOME BOOKMANAGER_PYTHON PYTHONPATH NODE_OPTIONS ELECTRON_RUN_AS_NODE
+unset BOOK_MANAGER_HOME BOOKMANAGER_PYTHON PYTHONPATH PYTHONHOME NODE_OPTIONS ELECTRON_RUN_AS_NODE
 ROOT="$(git rev-parse --show-toplevel)"
 git log -1 --oneline
 TMPROOT="${TMPDIR:-/tmp}"
@@ -35,8 +35,10 @@ cd "$T/project/electron"
 BOOKMANAGER_PROJECT_DIR="$T/project" \
 BOOKMANAGER_DATA_HOME="$T/library" \
 BOOKMANAGER_ACCEPTANCE_USER_DATA="$T/profile" \
-./node_modules/.bin/electron .
+python3 "$T/project/tools/launch-acceptance-electron.py" "$T/project"
 ```
+
+启动器只检查副本依赖中的现有 macOS Electron 运行时并直接执行其中的二进制，不调用 Electron npm CLI、安装器或下载器；若 path.txt、应用程序、Framework 或 ICU 等必要文件缺失，安全停止并提示准备完整的本地依赖副本。不要改用 `node_modules/.bin/electron`：该 CLI 在运行时缺失时可能自动下载。当前环境的依赖副本不一定含完整运行时，检查不证明运行时完整、架构匹配、签名有效或能够离线启动；不要声称已验证离线可用。需要补齐时应由用户另行准备来源可信的完整本地依赖，再重新创建隔离副本，不要在验收目录执行安装或下载。
 
 若构建/启动失败则停止并报告错误，不关闭 Electron 沙箱或修改真实应用配置来绕过。显式验收开关要求三个绝对、已存在且互不重叠的目录；运行项目必须与指定项目一致，错误会在单实例锁前拒绝。路径不重叠检查不能证明这些目录不是实际书库：必须使用上面的全新 mktemp 目录并人工核对，不能将现有库作为任一路径。正常启动不设置该开关，原行为不变。运行时禁止使用“选择新位置并迁移”，它会修改项目级配置。
 

@@ -11,8 +11,13 @@ export function configureAcceptanceProfile(app, env, actualProjectDir) {
     if (!fs.statSync(resolved).isDirectory()) throw new Error('Acceptance path must be a directory')
     return resolved
   })
+  if (dirs.some(dir => dir === path.parse(dir).root)) throw new Error('Acceptance directories cannot be a filesystem root')
   if (dirs[2] !== fs.realpathSync(actualProjectDir)) throw new Error('Acceptance project must match the running checkout')
-  const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep)
+  const contains = (parent, child) => {
+    const relative = path.relative(parent, child)
+    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
+  }
+  const overlaps = (a, b) => contains(a, b) || contains(b, a)
   if (overlaps(dirs[0], dirs[1]) || overlaps(dirs[0], dirs[2]) || overlaps(dirs[1], dirs[2])) throw new Error('Acceptance directories must be separate')
   app.setPath('userData', dirs[0])
   app.setPath('sessionData', dirs[0])
