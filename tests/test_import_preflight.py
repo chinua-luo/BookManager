@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import errno
+import lzma
 import os
+import struct
 import tempfile
+import zlib
 import unittest
 import zipfile
 from pathlib import Path
@@ -34,6 +37,78 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(reasons, {'ok.TXT':None,'bad.pdf':'invalid_document','other.sh':'unsupported_format','none':'no_extension','ok.epub':None})
         self.assertEqual(result['examined'], 5)
         self.assertNotIn(str(self.root), str(result))
+
+    def _epub(self, name='bad.epub', *, encrypted=False):
+        path = self.root / name
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('mimetype', 'application/epub+zip')
+            archive.writestr('META-INF/container.xml', '<container/>')
+        if encrypted:
+            data = bytearray(path.read_bytes())
+            # Set the ZIP encrypted flag in local and central mimetype records.
+            local = data.index(b'PK\x03\x04'); central = data.index(b'PK\x01\x02')
+            for offset in (local + 6, central + 8):
+                struct.pack_into('<H', data, offset, struct.unpack_from('<H', data, offset)[0] | 1)
+            path.write_bytes(data)
+        return path
+
+    def _run_sources(self, paths):
+        jobs = PreflightJobs(); jobs.register('case', [str(x) for x in paths]); jobs.jobs['case']['state'] = 'running'
+        jobs._run('case')
+        snapshot = jobs.snapshot('case')
+        self.assertNotIn(str(self.root), str(snapshot))
+        self.assertNotIn('private exception detail', str(snapshot))
+        return snapshot
+
+    def test_encrypted_epub_alone_and_mixed_sources_and_directory(self):
+        bad = self._epub(encrypted=True)
+        good = self.root / 'good.txt'; good.write_text('ok')
+        for paths in ([bad], [bad, good], [good, bad]):
+            with self.subTest(paths=paths):
+                result = self._run_sources(paths)
+                self.assertEqual(result['state'], 'done')
+                self.assertEqual([r['entries'][0]['reason'] for r in result['result']],
+                                 ['invalid_document' if x == bad else None for x in paths])
+        result = self._run_sources([self.root])
+        self.assertEqual(result['state'], 'done')
+        self.assertEqual({x['components'][0]: x['reason'] for x in result['result'][0]['entries']},
+                         {'bad.epub': 'invalid_document', 'good.txt': None})
+
+    def test_zip_format_failures_are_single_item_and_resource_failures_are_not(self):
+        bad = self._epub(); good = self.root / 'good.txt'; good.write_text('ok')
+        original = zipfile.ZipFile
+        for method in ('__init__', 'infolist', 'read', 'namelist'):
+            for error in (RuntimeError('private exception detail'), EOFError(), zlib.error(),
+                          zipfile.BadZipFile(), NotImplementedError(), lzma.LZMAError(), UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'bad')):
+                with self.subTest(method=method, error=type(error).__name__):
+                    with patch.object(original, method, side_effect=error): result = self._run_sources([bad, good])
+                    self.assertEqual(result['state'], 'done')
+                    self.assertEqual([r['entries'][0]['reason'] for r in result['result']], ['invalid_document', None])
+        for error in (OSError(errno.EMFILE, 'private exception detail'), MemoryError('private exception detail')):
+            with patch.object(original, 'read', side_effect=error): result = self._run_sources([bad, good])
+            self.assertEqual(result['state'], 'failed'); self.assertIsNone(result['result'])
+
+    def test_bzip_corruption_is_not_an_io_failure(self):
+        bad = self.root / 'bad.epub'
+        with zipfile.ZipFile(bad, 'w') as archive:
+            archive.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_BZIP2)
+            archive.writestr('META-INF/container.xml', '<container/>')
+        data = bytearray(bad.read_bytes()); offset = data.index(b'BZh'); data[offset] ^= 1; bad.write_bytes(data)
+        good = self.root / 'good.txt'; good.write_text('ok')
+        result = self._run_sources([bad, good]); self.assertEqual(result['state'], 'done')
+        self.assertEqual([r['entries'][0]['reason'] for r in result['result']], ['invalid_document', None])
+
+    def test_pdf_djvu_and_zip_corruption_preserve_reasons_in_mixed_folder(self):
+        (self.root / 'bad.pdf').write_bytes(b'invalid')
+        (self.root / 'bad.djvu').write_bytes(b'invalid')
+        bad = self._epub()
+        data = bytearray(bad.read_bytes()); offset = data.index(b'application/epub+zip'); data[offset] ^= 1; bad.write_bytes(data)
+        (self.root / 'good.txt').write_text('ok')
+        (self.root / 'unknown.xyz').write_text('ok')
+        result = self._run_sources([self.root]); self.assertEqual(result['state'], 'done')
+        self.assertEqual({x['components'][0]: x['reason'] for x in result['result'][0]['entries']},
+                         {'bad.pdf': 'invalid_document', 'bad.djvu': 'invalid_document', 'bad.epub': 'invalid_document',
+                          'good.txt': None, 'unknown.xyz': 'unsupported_format'})
 
     def test_preview_includes_empty_nested_directories_without_source_path(self):
         (self.root / 'empty' / 'nested').mkdir(parents=True)
@@ -83,6 +158,22 @@ class PreflightTests(unittest.TestCase):
         jobs = PreflightJobs(); jobs.register('mixed', [str(good), str(blocked)]); jobs.jobs['mixed']['state'] = 'running'
         with patch.object(p, '_capable', return_value=True), patch.object(p.os, 'open', side_effect=fail_open): jobs._run('mixed')
         result = jobs.snapshot('mixed')
+        self.assertEqual(result['state'], 'failed'); self.assertIsNone(result['result'])
+
+    def test_unknown_root_and_directory_entry_stat_fail_closed(self):
+        good = self.root / 'ok.txt'; good.write_text('ok')
+        folder = self.root / 'folder'; folder.mkdir(); (folder / 'child.txt').write_text('ok')
+        with patch.object(p.os, 'fstat', side_effect=OSError('private exception detail')):
+            result = self._run_sources([folder, good])
+        self.assertEqual(result['state'], 'failed'); self.assertIsNone(result['result'])
+        class BrokenEntry:
+            name = 'unknown'
+            def stat(self, **kwargs): raise OSError('private exception detail')
+        class BrokenIterator:
+            def __enter__(self): return iter([BrokenEntry()])
+            def __exit__(self, *args): pass
+        with patch.object(p, '_capable', return_value=True), patch.object(p.os, 'scandir', return_value=BrokenIterator()):
+            result = self._run_sources([good, folder])
         self.assertEqual(result['state'], 'failed'); self.assertIsNone(result['result'])
 
     def test_directory_iteration_failure_discards_other_complete_results(self):

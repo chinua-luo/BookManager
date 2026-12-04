@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import errno
+import lzma
 import os
 import stat
 import struct
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Callable
 
@@ -56,8 +58,24 @@ def _validate(stream, suffix: str, size: int) -> None:
                 infos = archive.infolist()
                 if len(infos) > MAX_EPUB_MEMBERS: raise PreflightIncomplete('member_limit')
                 if sum(info.file_size for info in infos) > MAX_ARCHIVE_UNCOMPRESSED_BYTES or any(info.file_size > MAX_ARCHIVE_MEMBER_BYTES for info in infos): raise ValueError('invalid')
-                if archive.read('mimetype').strip() != b'application/epub+zip' or 'META-INF/container.xml' not in archive.namelist(): raise ValueError('invalid')
-        except (zipfile.BadZipFile, KeyError, NotImplementedError) as exc:
+                # Encrypted members cannot be imported without a password; reject as
+                # a document issue before zipfile attempts to read one.
+                if any(info.flag_bits & 1 for info in infos): raise ValueError('invalid')
+                mimetype = archive.getinfo('mimetype')
+                try:
+                    mimetype_data = archive.read(mimetype)
+                except OSError as exc:
+                    # CPython's bzip2 decompressor reports corrupt compressed data
+                    # as this OSError; retain genuine OS errors as read failures.
+                    if mimetype.compress_type == zipfile.ZIP_BZIP2 and exc.errno is None and str(exc) == 'Invalid data stream':
+                        raise ValueError('invalid') from exc
+                    raise
+                if mimetype_data.strip() != b'application/epub+zip' or 'META-INF/container.xml' not in archive.namelist(): raise ValueError('invalid')
+        # zipfile and its decompressors signal malformed, unsupported or encrypted
+        # input through several exception types. Keep OS/resource failures outside
+        # this boundary so they retain their existing batch/error semantics.
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, KeyError, NotImplementedError,
+                RuntimeError, EOFError, UnicodeError, struct.error, zlib.error, lzma.LZMAError, OverflowError) as exc:
             raise ValueError('invalid') from exc
     else:
         stream.read(1)
@@ -147,7 +165,9 @@ def scan(source: str, *, cancelled: Callable[[], bool] = lambda: False,
     try:
         try: mode = os.fstat(rootfd).st_mode
         except OSError as exc:
-            source_error((Path(source).name,), exc)
+            # The opened root could be a directory: without its type, traversal
+            # completeness cannot be established safely for the whole batch.
+            raise PreflightIncomplete('read_error') from exc
         else:
             if stat.S_ISDIR(mode): directory(rootfd, ())
             elif stat.S_ISREG(mode):
