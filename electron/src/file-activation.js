@@ -1,5 +1,9 @@
 export const DEFAULT_CLICK_DELAY_MS = 600
 
+let cancelLastPreview = null
+
+export function cancelFilePreview() { cancelLastPreview?.() }
+
 export function bindFileActivation(
   element,
   { select = () => {}, preview, open, onError = () => {}, delayMs = DEFAULT_CLICK_DELAY_MS },
@@ -8,9 +12,9 @@ export function bindFileActivation(
   let pendingPreview = null
 
   const cancelPendingPreview = () => {
-    if (pendingPreview === null) return
-    timers.clearTimeout(pendingPreview)
+    if (pendingPreview !== null) timers.clearTimeout(pendingPreview)
     pendingPreview = null
+    if (cancelLastPreview === cancelPendingPreview) cancelLastPreview = null
   }
 
   const run = callback => {
@@ -22,8 +26,10 @@ export function bindFileActivation(
   }
 
   const handleClick = event => {
-    select()
+    cancelLastPreview?.()
+    select(event)
     cancelPendingPreview()
+    if (event.shiftKey) { event.preventDefault(); return }
     if (event.detail === 0) {
       run(preview)
       return
@@ -31,13 +37,16 @@ export function bindFileActivation(
     if (event.detail !== 1) return
     pendingPreview = timers.setTimeout(() => {
       pendingPreview = null
+      if (cancelLastPreview === cancelPendingPreview) cancelLastPreview = null
       run(preview)
     }, delayMs)
+    cancelLastPreview = cancelPendingPreview
   }
 
   const handleDoubleClick = event => {
     event.preventDefault()
     cancelPendingPreview()
+    if (event.shiftKey) return
     run(open)
   }
 

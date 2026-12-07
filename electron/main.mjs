@@ -1,4 +1,5 @@
 import { createUndoAction } from './undo-action.mjs'
+import { createBatchAction } from './batch-action.mjs'
 import { createDropImports } from './drop-import.mjs'
 import { createPreflightSessions } from './preflight-sessions.mjs'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } from 'electron'
@@ -383,6 +384,15 @@ ipcMain.handle('bridge:sensitive-action', (event, action, id) => {
     return sensitiveAction(event, action, id)
   })
 })
+
+ipcMain.handle('bridge:batch', createBatchAction({
+  trusted: event => isTrustedSender(event, mainWindow, bridgeUrl),
+  generation: () => navigationGeneration, gate: mutationGate, post: postJson,
+  confirm: async (title, message) => {
+    const result = await dialog.showMessageBox(mainWindow, { type: 'warning', title, message, buttons: ['取消', '继续'], defaultId: 0, cancelId: 0, noLink: true })
+    return result.response === 1
+  }
+}))
 
 ipcMain.handle('bridge:undo', createUndoAction({
   trusted: event => isTrustedSender(event, mainWindow, bridgeUrl),

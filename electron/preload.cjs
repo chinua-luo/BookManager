@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('bookManager', {
   get: (pathname) => ipcRenderer.invoke('bridge:get', pathname),
   post: (pathname, payload) => ipcRenderer.invoke('bridge:post', pathname, payload),
   undo: (request) => ipcRenderer.invoke('bridge:undo', request),
+  batch: request => ipcRenderer.invoke('bridge:batch', request),
   sensitiveAction: (action, id) => ipcRenderer.invoke('bridge:sensitive-action', action, id),
   selectFile: () => ipcRenderer.invoke('dialog:select-file'),
   selectFolder: (title) => ipcRenderer.invoke('dialog:select-folder', title),

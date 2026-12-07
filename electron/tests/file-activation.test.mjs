@@ -74,6 +74,17 @@ test('double click cancels preview and only opens the file', async () => {
   assert.equal(timers.pending, 0)
 })
 
+test('shift click cancels another row preview and never opens', () => {
+  const first = new FakeElement(), second = new FakeElement(), timers = fakeTimers(), calls = []
+  bindFileActivation(first, { preview: () => calls.push('preview first'), open: () => calls.push('open first') }, timers)
+  bindFileActivation(second, { select: event => calls.push(event.shiftKey ? 'shift select' : 'select'), preview: () => calls.push('preview second'), open: () => calls.push('open second') }, timers)
+  first.dispatch('click', { detail: 1 })
+  second.dispatch('click', { detail: 1, shiftKey: true })
+  second.dispatch('dblclick', { detail: 2, shiftKey: true })
+  timers.flush()
+  assert.deepEqual(calls, ['shift select'])
+})
+
 test('keyboard activation previews immediately', async () => {
   const element = new FakeElement()
   const timers = fakeTimers()

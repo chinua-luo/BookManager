@@ -90,6 +90,7 @@ DEFAULT_SHORTCUTS = {"undo-library": "CommandOrControl+Z"}
 
 POST_OPERATION_NAMES = {
     "/api/undo": ("library.undo", "撤销书库操作"),
+    "/api/internal/batch/execute": ("library.batch", "批量处理书库对象"),
     "/api/folders": ("folder.create", "新建文件夹"),
     "/api/import/file": ("file.import", "导入文件"),
     "/api/import/folder": ("folder.import", "导入文件夹"),
@@ -660,6 +661,38 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def _handle_post(self, request_path: str, payload: dict[str, Any]) -> None:
+        if request_path in {"/api/internal/batch/preview", "/api/internal/batch/execute"}:
+            expected = {"action", "library_id", "objects", "target_id"}
+            if request_path.endswith("execute"):
+                expected.add("fingerprint")
+            if (set(payload) != expected or payload.get("action") not in {"move", "delete", "mirror"}
+                    or not isinstance(payload.get("library_id"), str) or not payload["library_id"].strip()
+                    or len(payload["library_id"]) > 256
+                    or (payload["action"] == "delete" and payload.get("target_id") is not None)
+                    or (payload["action"] != "delete" and (type(payload.get("target_id")) is not int or payload["target_id"] <= 0))):
+                raise ValueError("无效的批量请求")
+            store = self.server.open_store()
+            try:
+                with store.transaction():
+                    preview = store.batch_preview(payload["library_id"], payload["objects"], payload["target_id"])
+                    if request_path.endswith("preview"):
+                        result = preview
+                    else:
+                        if not isinstance(payload["fingerprint"], str) or not hmac.compare_digest(payload["fingerprint"], preview["fingerprint"]):
+                            raise ValueError("选中内容或目标已改变，请重新确认")
+                        action = payload["action"]
+                        if action == "move":
+                            result = store.batch_move(payload["library_id"], payload["objects"], payload["target_id"])
+                        elif action == "mirror":
+                            result = store.batch_mirror(payload["library_id"], payload["objects"], payload["target_id"])
+                        elif any(obj["kind"] == "folder" for obj in payload["objects"]):
+                            result = store.batch_delete_folders(payload["library_id"], payload["objects"])
+                        else:
+                            result = store.batch_delete_files(payload["library_id"], payload["objects"])
+                self._send_json(HTTPStatus.OK, result)
+            finally:
+                store.close()
+            return
         if request_path.startswith('/api/internal/preflight/'):
             command = request_path.rsplit('/', 1)[-1]
             expected = {'jobId', 'sources'} if command == 'register' else {'jobId'}

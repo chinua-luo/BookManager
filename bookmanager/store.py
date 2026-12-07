@@ -1708,6 +1708,149 @@ class LibraryStore:
             stats=self.folder_stats(folder.id),
         )
 
+    def _batch_selection(self, library_id: str, objects: list[dict]) -> tuple[list[Folder], list[Item]]:
+        if self.undo_status()["library_id"] != library_id:
+            raise ValueError("书库已更改，请重新选择")
+        if not isinstance(objects, list) or not 1 <= len(objects) <= 500:
+            raise ValueError("请选择 1 至 500 个对象")
+        seen = set()
+        folders, items = [], []
+        for obj in objects:
+            if (not isinstance(obj, dict) or set(obj) != {"kind", "id"}
+                    or obj["kind"] not in ("folder", "file")
+                    or type(obj["id"]) is not int or not 0 < obj["id"] <= 9007199254740991):
+                raise ValueError("无效的批量对象")
+            key = (obj["kind"], obj["id"])
+            if key in seen:
+                raise ValueError("批量对象重复")
+            seen.add(key)
+            if obj["kind"] == "folder":
+                folder = self.get_folder(obj["id"])
+                if folder.parent_id is None:
+                    raise ValueError("根文件夹不能批量处理")
+                folders.append(folder)
+            else:
+                items.append(self.get_item(obj["id"]))
+        descendants = {folder.id: set(self._descendant_folder_ids(folder.id)) for folder in folders}
+        roots = [folder for folder in folders if not any(
+            folder.id in descendants[other.id] for other in folders if other.id != folder.id)]
+        covered = set().union(*(descendants[folder.id] for folder in roots)) if roots else set()
+        return roots, [item for item in items if item.folder_id not in covered]
+
+    def batch_preview(self, library_id: str, objects: list[dict], target_id: int | None) -> dict:
+        folders, items = self._batch_selection(library_id, objects)
+        if target_id is not None:
+            if type(target_id) is not int or target_id <= 0:
+                raise ValueError("无效的目标文件夹")
+            self.get_folder(target_id)
+        folder_ids = sorted({ident for folder in folders for ident in self._descendant_folder_ids(folder.id)})
+        if len(folder_ids) > 10000:
+            raise ValueError("文件夹内容过多，无法批量处理")
+        folder_rows, item_rows = [], []
+        if folder_ids:
+            for start in range(0, len(folder_ids), 500):
+                ids = folder_ids[start:start + 500]
+                marks = ','.join('?' for _ in ids)
+                folder_rows.extend(dict(row) for row in self.conn.execute(f"SELECT * FROM folders WHERE id IN ({marks}) ORDER BY id", ids))
+                item_rows.extend(dict(row) for row in self.conn.execute(f"SELECT * FROM items WHERE folder_id IN ({marks}) ORDER BY id LIMIT 10001", ids))
+                if len(item_rows) > 10000:
+                    raise ValueError("文件夹内容过多，无法批量处理")
+        for item in items:
+            row = self.conn.execute("SELECT * FROM items WHERE id = ?", (item.id,)).fetchone()
+            item_rows.append(dict(row))
+        folder_rows.sort(key=lambda row: row['id'])
+        item_rows.sort(key=lambda row: row['id'])
+        item_ids = [row['id'] for row in item_rows]
+        tags = []
+        for start in range(0, len(item_ids), 500):
+            ids = item_ids[start:start + 500]
+            marks = ','.join('?' for _ in ids)
+            tags.extend(tuple(row) for row in self.conn.execute(
+                f"SELECT item_id, tag_id FROM item_tags WHERE item_id IN ({marks}) ORDER BY item_id, tag_id", ids))
+        document_ids = sorted({row['document_id'] for row in item_rows})
+        documents = []
+        for start in range(0, len(document_ids), 500):
+            ids = document_ids[start:start + 500]
+            marks = ','.join('?' for _ in ids)
+            documents.extend(dict(row) for row in self.conn.execute(
+                f"SELECT * FROM documents WHERE id IN ({marks}) ORDER BY id", ids))
+        target = dict(self.conn.execute("SELECT * FROM folders WHERE id = ?", (target_id,)).fetchone()) if target_id else None
+        path_for = self._folder_path_lookup()
+        names = [path_for(folder.id) for folder in folders]
+        names.extend(path_for(item.folder_id) + ' / ' + item.display_name for item in items)
+        target_path = path_for(target_id) if target else None
+        snapshot = {'library': library_id, 'objects': objects, 'target': target, 'target_path': target_path,
+                    'names': names, 'folders': folder_rows, 'items': item_rows, 'tags': tags, 'documents': documents}
+        fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        return {'fingerprint': fingerprint, 'folderCount': len(folders), 'fileCount': len(items),
+                'nestedFolderCount': len(folder_rows) - len(folders), 'nestedFileCount': len(item_rows) - len(items),
+                'names': [name[:300] for name in names[:20]],
+                'targetName': target_path}
+
+    @_library_write('批量移动')
+    def batch_move(self, library_id: str, objects: list[dict], target_id: int) -> dict:
+        folders, items = self._batch_selection(library_id, objects)
+        self.get_folder(target_id)
+        names = set()
+        for folder in folders:
+            if target_id in self._descendant_folder_ids(folder.id):
+                raise ValueError("不能将文件夹移动到自身或其子文件夹中")
+            if folder.parent_id == target_id:
+                raise ValueError("对象已在目标文件夹中")
+            if folder.name in names or self.conn.execute(
+                    "SELECT 1 FROM folders WHERE parent_id = ? AND name = ?", (target_id, folder.name)).fetchone():
+                raise ValueError("目标文件夹存在同名文件夹")
+            names.add(folder.name)
+        documents = set()
+        for item in items:
+            if item.folder_id == target_id:
+                raise ValueError("对象已在目标文件夹中")
+            if item.document_id in documents or self.conn.execute(
+                    "SELECT 1 FROM items WHERE folder_id = ? AND document_id = ?", (target_id, item.document_id)).fetchone():
+                raise ValueError("目标文件夹已有该文档镜像")
+            documents.add(item.document_id)
+        for folder in folders:
+            self.move_folder(folder.id, target_id)
+        for item in items:
+            self.move_item(item.id, target_id)
+        return {"folders": len(folders), "files": len(items)}
+
+    @_library_write('批量删除条目')
+    def batch_delete_files(self, library_id: str, objects: list[dict]) -> dict:
+        folders, items = self._batch_selection(library_id, objects)
+        if folders:
+            raise ValueError("文件夹删除不可撤销")
+        for item in items:
+            self.delete_item(item.id)
+        return {"folders": 0, "files": len(items)}
+
+    @_library_write()
+    def batch_delete_folders(self, library_id: str, objects: list[dict]) -> dict:
+        folders, items = self._batch_selection(library_id, objects)
+        if not folders:
+            raise ValueError("缺少文件夹")
+        for item in items:
+            self.delete_item(item.id)
+        for folder in folders:
+            self.delete_folder(folder.id)
+        return {"folders": len(folders), "files": len(items)}
+
+    @_library_write()
+    def batch_mirror(self, library_id: str, objects: list[dict], target_id: int) -> dict:
+        folders, items = self._batch_selection(library_id, objects)
+        if folders:
+            raise ValueError("仅文件可批量镜像")
+        self.get_folder(target_id)
+        documents = set()
+        for item in items:
+            if item.document_id in documents or self.conn.execute(
+                    "SELECT 1 FROM items WHERE folder_id = ? AND document_id = ?", (target_id, item.document_id)).fetchone():
+                raise ValueError("目标文件夹已有该文档镜像")
+            documents.add(item.document_id)
+        for item in items:
+            self.mirror_item(item.id, target_id)
+        return {"folders": 0, "files": len(items)}
+
     @_library_write('创建文件夹')
     def create_folder(self, parent_id: int, name: str) -> int:
         name = safe_name(name, "New Folder")

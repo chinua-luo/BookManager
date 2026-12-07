@@ -2,7 +2,7 @@ import { viewerLoader } from './viewer-loader.js'
 import { createBatchImportView, showIgnoredSources, settleBatchImport } from './batch-import-view.js'
 import { createDropFileController } from './drop-file-controller.js'
 import { createDjvuPreview, isDjvuExtension } from './djvu-preview.js'
-import { bindFileActivation } from './file-activation.js'
+import { bindFileActivation, cancelFilePreview } from './file-activation.js'
 import { createPreviewCoordinator } from './preview-coordinator.js'
 import { crawlRequestPayload, recursiveEnabled } from './recursive-crawl.mjs'
 import { createModalManager } from './modal-manager.js'
@@ -15,6 +15,7 @@ import { createRequestSequence } from './request-sequence.js'
 import { createPaginationState, LOAD_MORE_THRESHOLD_PX, mergePage, nextPageOffset, PAGE_SIZE, paginationCountText, shouldLoadMore } from './pagination.js'
 import { normalizeProgress, PROGRESS_POLL_INTERVAL_MS, progressText, shouldStopPolling } from './import-progress.js'
 import { isNavigationKey, nextRowIndex } from './selection.js'
+import { createMultiSelection } from './multi-selection.js'
 import { dialogKeyAction, focusTrapTarget, isContextMenuKey } from './dialog-keyboard.js'
 import { createUndoController } from './undo-controller.js'
 import { renderUndo } from './undo-view.js'
@@ -49,6 +50,7 @@ const expandedFolderIds = new Set()
 const folderRequests = createRequestSequence()
 const pageRequests = createRequestSequence()
 const refreshRequests = createRequestSequence()
+const selections = createMultiSelection()
 const rowItems = new WeakMap()
 const rowFolders = new WeakMap()
 let pagination = createPaginationState()
@@ -303,7 +305,12 @@ document.addEventListener('keydown', event => {
 function contextButton(label, action, parent = contextElement) { const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.dataset.action = action; button.setAttribute('role', 'menuitem'); parent.append(button); return button }
 function showContext(target, clientX, clientY, focusFirst = false) {
   contextTarget = target; contextElement.replaceChildren(); contextElement.setAttribute('role', 'menu'); contextElement.setAttribute('aria-label', target.kind === 'folder' ? '文件夹操作' : '文件操作')
-  if (target.kind === 'folder') {
+  if (target.kind === 'batch') {
+    contextElement.setAttribute('aria-label', '批量操作')
+    contextButton('移动选中的 ' + target.objects.length + ' 项…', 'batch-move')
+    if (target.objects.every(object => object.kind === 'file')) contextButton('镜像到文件夹…', 'batch-mirror')
+    contextButton('删除选中的 ' + target.objects.length + ' 项…', 'batch-delete')
+  } else if (target.kind === 'folder') {
     contextButton('打开文件夹', 'folder-open'); contextButton('新建子文件夹', 'folder-create'); contextButton('重命名文件夹', 'folder-rename'); contextButton('移动', 'folder-move'); contextButton('导出文件夹…', 'folder-export')
     const sortButton = contextButton('排序方式', '')
     const sortMenu = document.createElement('div'); sortMenu.className = 'context-submenu'; sortMenu.hidden = true; sortMenu.style.top = '154px'; sortMenu.setAttribute('role', 'menu')
@@ -318,14 +325,24 @@ function showContext(target, clientX, clientY, focusFirst = false) {
   contextElement.style.left = `${Math.min(clientX, window.innerWidth - 210)}px`; contextElement.style.top = `${Math.min(clientY, window.innerHeight - 340)}px`; contextElement.hidden = false
   if (focusFirst) contextElement.querySelector('button')?.focus()
 }
-function openContext(event, target) { event.preventDefault(); contextReturnFocus = null; showContext(target, event.clientX, event.clientY) }
+function contextSelection(target, row) {
+  const scope = contentList.contains(row) ? 'content' : folderTree.contains(row) ? 'tree' : null
+  const object = row && selectionObject(row)
+  if (!scope || !object) return target
+  const wasSelected = selections.has(scope, object)
+  const objects = selections.context(scope, object)
+  if (!wasSelected && scope === 'content') setSelectedItem(rowItems.get(row) || null)
+  renderSelections()
+  return objects.length > 1 ? { kind: 'batch', objects, scope } : target
+}
+function openContext(event, target) { event.preventDefault(); contextReturnFocus = null; showContext(contextSelection(target, event.currentTarget?.closest?.('button') || event.target.closest?.('button')), event.clientX, event.clientY) }
 function contextRowTarget(row) { return rowItems.get(row) ? { kind: 'file', item: rowItems.get(row) } : rowFolders.get(row) ? { kind: 'folder', folder: rowFolders.get(row) } : null }
 function openContextForRow(row) {
   if (!row) return false
   const target = contextRowTarget(row); if (!target) return false
   const bounds = row.getBoundingClientRect()
   contextReturnFocus = row
-  showContext(target, Math.round(bounds.right - 8), Math.round(bounds.top + 8), true)
+  showContext(contextSelection(target, row), Math.round(bounds.right - 8), Math.round(bounds.top + 8), true)
   return true
 }
 
@@ -484,11 +501,35 @@ async function showItem(item) {
   setSelectedItem(item); setPreviewTitle(item.displayName)
   try { await previewCoordinator.show(item) } catch (issue) { console.error(issue); previewCoordinator.invalidate(); previewError(item) }
 }
-function clearContentSelection() { contentList.querySelectorAll('.content-row.selected').forEach(row => { row.classList.remove('selected'); row.removeAttribute('aria-current') }) }
-function markContentSelection(button) {
-  clearContentSelection()
-  button.classList.add('selected'); button.setAttribute('aria-current', 'true')
-  setSelectedItem(rowItems.get(button) || null)
+function selectionObject(row) {
+  const item = rowItems.get(row); const folder = rowFolders.get(row)
+  return item ? { kind: 'file', id: item.id } : folder ? { kind: 'folder', id: folder.id } : null
+}
+function renderSelections() {
+  for (const [scope, container] of [['content', contentList], ['tree', folderTree]]) {
+    container.querySelectorAll('button').forEach(row => {
+      const object = selectionObject(row); if (!object) return
+      const selected = selections.has(scope, object)
+      row.classList.toggle('multi-selected', selected)
+      row.setAttribute('aria-pressed', String(selected))
+      if (scope === 'content') row.classList.toggle('selected', selected)
+    })
+    const count = selections.values(scope).length
+    $(scope === 'content' ? '#content-selection-count' : '#tree-selection-count').textContent = count > 1 ? '已选 ' + count + ' 项' : ''
+  }
+}
+function clearContentSelection() { selections.clear('content'); renderSelections() }
+function markContentSelection(button, event = null) {
+  if (event?.shiftKey) cancelFilePreview()
+  const object = selectionObject(button); if (!object) return
+  if (event?.shiftKey) {
+    if (!selections.toggle('content', object)) { message('一次最多选择 500 项。'); return }
+    setSelectedItem(null)
+  } else {
+    selections.set('content', object)
+    setSelectedItem(rowItems.get(button) || null)
+  }
+  renderSelections()
 }
 function setSelectedItem(item) { selectedItem = item || null; updateToolbarState() }
 function updateToolbarState() {
@@ -536,7 +577,7 @@ function fileIconClass(extension) {
   if (['txt', 'md', 'log', 'json', 'xml', 'html', 'htm'].includes(ext)) return 'file-icon-text'
   return 'file-icon-other'
 }
-function fileRow(item) { const button = element('button', 'content-row file-row'); button.type = 'button'; rowItems.set(button, item); button.append(element('span', `file-icon ${fileIconClass(item.extension)}`, item.extension.slice(1).toUpperCase() || 'FILE'), element('span', '', item.listName), element('small', '', size(item.size))); bindFileActivation(button, { select: () => markContentSelection(button), preview: () => showItem(item), open: () => openDefault(item), onError: error, delayMs: doubleClickDelayMs }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'file', item })); return button }
+function fileRow(item) { const button = element('button', 'content-row file-row'); button.type = 'button'; rowItems.set(button, item); button.append(element('span', `file-icon ${fileIconClass(item.extension)}`, item.extension.slice(1).toUpperCase() || 'FILE'), element('span', '', item.listName), element('small', '', size(item.size))); bindFileActivation(button, { select: event => markContentSelection(button, event), preview: () => showItem(item), open: () => openDefault(item), onError: error, delayMs: doubleClickDelayMs }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'file', item })); return button }
 function updateContentCount() { contentCount.textContent = paginationCountText(pagination) }
 function appendPage(payload) {
   const folderId = pagination.folderId
@@ -544,6 +585,7 @@ function appendPage(payload) {
   const previous = pagination.loaded
   pagination = mergePage(pagination, { items: sortedItems(payload.items || [], folderId), pagination: payload.pagination })
   pagination.items.slice(previous).forEach(item => contentList.append(fileRow(item)))
+  renderSelections()
   updateContentCount()
 }
 async function loadMoreItems() {
@@ -584,6 +626,7 @@ function scheduleLoadMoreCheck() {
   })
 }
 async function selectFolder(id, isActive = () => true) {
+  cancelFilePreview()
   const request = folderRequests.begin()
   pageRequests.invalidate()
   pagination = { ...createPaginationState(id), folderToken: request }
@@ -592,10 +635,11 @@ async function selectFolder(id, isActive = () => true) {
   if (!isActive()) return false
   if (!folderRequests.isCurrent(request)) return false
   selectedFolderId = id; markTreeSelection()
+  clearContentSelection(); setSelectedItem(null)
   contentTitle.textContent = payload.folder.name; contentList.replaceChildren()
   ;[...payload.folders].sort((a, b) => a.name.localeCompare(b.name)).forEach(folder => {
     const button = element('button', 'content-row folder-row'); button.type = 'button'; button.dataset.folderId = String(folder.id); rowFolders.set(button, folder); button.append(element('span', 'folder-icon', 'DIR'), element('span', '', folder.name))
-    button.addEventListener('click', () => { markContentSelection(button); selectFolder(folder.id).then(rendered => { if (rendered) contentList.focus() }).catch(error) }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'folder', folder })); contentList.append(button)
+    button.addEventListener('click', event => { markContentSelection(button, event); if (event.shiftKey) return; selectFolder(folder.id).then(rendered => { if (rendered) contentList.focus() }).catch(error) }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'folder', folder })); contentList.append(button)
   })
   pagination = { ...pagination, folderToken: request }
   appendPage(payload); folderSummary(payload)
@@ -605,7 +649,7 @@ function renderTree(nodes) { const list = document.createElement('ul'); nodes.fo
 function treeFolderId(element) { const button = element?.closest?.('button[data-folder-id]'); return button ? Number(button.dataset.folderId) : null }
 function handleTreeClick(event) {
   const button = event.target.closest?.('button[data-folder-id]')
-  if (button) { event.preventDefault(); event.stopPropagation(); const id = Number(button.dataset.folderId); if (Number.isFinite(id)) selectFolder(id).catch(error); return }
+  if (button) { event.preventDefault(); event.stopPropagation(); const id = Number(button.dataset.folderId); const object = selectionObject(button); if (!object) return; if (event.shiftKey) { cancelFilePreview(); if (!selections.toggle('tree', object)) message('一次最多选择 500 项。'); setSelectedItem(null); renderSelections(); return }; selections.set('tree', object); renderSelections(); if (Number.isFinite(id)) selectFolder(id).catch(error); return }
   const summary = event.target.closest?.('summary')
   if (summary && event.target === summary) { const id = treeFolderId(summary.querySelector('button[data-folder-id]')); if (Number.isFinite(id)) selectFolder(id).catch(error) }
 }
@@ -621,7 +665,7 @@ function handleTreeToggle(event) {
   if (!Number.isFinite(id)) return
   if (details.open) expandedFolderIds.add(id); else expandedFolderIds.delete(id)
 }
-async function refresh(select = selectedFolderId, isActive = () => true) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(isActive); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id, isActive); return true }
+async function refresh(select = selectedFolderId, isActive = () => true) { const request = refreshRequests.begin(); const data = await window.bookManager.tree(); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; if (libraryId !== data.libraryId) { selections.clear('content'); selections.clear('tree'); libraryId = data.libraryId; importController = createImportController({ api: window.bookManager, storage: localStorage, libraryId }) }; await undoController.refresh(isActive); if (!isActive()) return false; if (!refreshRequests.isCurrent(request)) return false; tree = data.folders; selections.retain('tree', object => Boolean(findFolder(object.id))); folderTree.replaceChildren(renderTree(tree)); const id = findFolder(select) ? select : tree[0]?.id; if (id) return selectFolder(id, isActive); return true }
 
 async function openDefault(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.openDocument(item.id, item.displayName)) message(`已用系统默认方式打开：${item.displayName}`) }
 async function showLocation(item = selectedItem) { if (!item) throw new Error('请先选择文件'); if (await window.bookManager.showLocation(item.id, item.displayName)) message(`已在文件管理器中显示底层文件：${item.displayName}`) }
@@ -1031,10 +1075,23 @@ async function cacheSettings() {
     { label: '保存设置', primary: true, action: async close => { const selected = value('policy').value; const requested = { openDays: Number(value('openDays').value), renderDays: Number(value('renderDays').value), maxGb: Number(value('maxBytes').value), targetGb: Number(value('targetBytes').value), clearOpenOnExit: value('clearOpenOnExit').checked }; const preset = cachePresets[selected]; const matchesPreset = preset && preset.openDays === requested.openDays && preset.renderDays === requested.renderDays && preset.maxGb === requested.maxGb && preset.targetGb === requested.targetGb && preset.clearOpenOnExit === requested.clearOpenOnExit; await window.bookManager.post('/api/settings/cache', { policy: matchesPreset ? selected : '自定义', openDays: requested.openDays, renderDays: requested.renderDays, maxBytes: Math.round(requested.maxGb * 1024 ** 3), targetBytes: Math.round(requested.targetGb * 1024 ** 3), clearOpenOnExit: requested.clearOpenOnExit }); close(); message('缓存设置已保存。') }}]
   })
 }
-function help() { const content = element('div', 'form-stack'); ['添加：导入文件或整个文件夹。', '新建文件夹：在当前文件夹下创建虚拟文件夹。', '打开：用系统默认程序打开文件，或显示底层 Hash 文件。', '按规则重命名：编辑系列、标题、版本、作者、备注与标签。', '导出文件夹：选择父目录后递归复制为同名文件夹，文件名使用全量规则名，同名目录不会被覆盖。', '保存打开缓存改动：把经系统默认程序修改的缓存副本写回底层文件，并同步所有镜像。', '爬取系列：输入网址或 Springer 系列编号；高级选项可在确认风险后抓取当前页面的一层同站链接。', '右键菜单：文件夹可新建、重命名、移动、导出、排序、删除；文件可打开、复制、移动、镜像、替换、删除。选中后也可按 Shift+F10 或菜单键打开，按 Escape 关闭。', '预览：单击文件预览，双击用系统默认程序打开。'].forEach(text => content.append(element('p', '', text))); modal('功能介绍', content, { buttons: [{ label: '关闭', primary: true, action: close => close() }] }) }
+function help() { const content = element('div', 'form-stack'); ['添加：导入文件或整个文件夹。', '新建文件夹：在当前文件夹下创建虚拟文件夹。', '打开：用系统默认程序打开文件，或显示底层 Hash 文件。', '按规则重命名：编辑系列、标题、版本、作者、备注与标签。', '导出文件夹：选择父目录后递归复制为同名文件夹，文件名使用全量规则名，同名目录不会被覆盖。', '保存打开缓存改动：把经系统默认程序修改的缓存副本写回底层文件，并同步所有镜像。', '爬取系列：输入网址或 Springer 系列编号；高级选项可在确认风险后抓取当前页面的一层同站链接。', '右键菜单：文件夹可新建、重命名、移动、导出、排序、删除；文件可打开、复制、移动、镜像、替换、删除。按住 Shift 单击可逐项增减选区，右键可批量移动、删除或镜像文件；也可按 Shift+F10 或菜单键打开，按 Escape 关闭。', '预览：单击文件预览，双击用系统默认程序打开。'].forEach(text => content.append(element('p', '', text))); modal('功能介绍', content, { buttons: [{ label: '关闭', primary: true, action: close => close() }] }) }
 async function shortcutDialog() { shortcuts = (await window.bookManager.get('/api/shortcuts')).shortcuts || {}; const actions = [['import-file', '导入文件'], ['create-folder', '新建文件夹'], ['open-selected', '打开文件'], ['rename-selected', '按规则重命名'], ['search', '搜索'], ['crawl', '爬取系列'], ['save-text', '保存打开缓存改动'], ['undo-library', '撤销书库操作']]; const content = document.createElement('div'); content.className = 'shortcut-grid'; actions.forEach(([action, label]) => { const name = document.createElement('div'); name.textContent = label; const input = document.createElement('input'); input.readOnly = true; input.placeholder = '点击后按键设置；退格清除'; input.value = shortcuts[action] || ''; input.addEventListener('keydown', async event => { const accelerator = acceleratorFromKeyboardEvent(event); if (accelerator === null) return; event.preventDefault(); try { shortcuts = (await window.bookManager.post('/api/settings/shortcuts', { action, accelerator })).shortcuts; input.value = shortcuts[action] || '' } catch (issue) { error(issue) } }); const controls = document.createElement('div'); controls.className = 'shortcut-controls'; controls.append(input); if (action === 'undo-library') { for (const [label, accelerator] of [['恢复默认', 'CommandOrControl+Z'], ['取消绑定', '']]) { const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.addEventListener('click', async () => { try { shortcuts = (await window.bookManager.post('/api/settings/shortcuts', { action, accelerator })).shortcuts; input.value = shortcuts[action] || '' } catch (issue) { error(issue) } }); controls.append(button) } }; content.append(name, controls) }); modal('快捷键', content, { wide: true, buttons: [{ label: '关闭', primary: true, action: close => close() }] }) }
 
-async function contextAction(action) { const target = contextTarget; closeContext(); if (!target) return; const folder = target.folder; const item = target.item; if (action === 'folder-open') return selectFolder(folder.id); if (action === 'folder-create') return createFolder(folder.id); if (action === 'folder-rename') return renameFolder(folder); if (action === 'folder-move') return moveFolder(folder); if (action === 'folder-export') return exportFolder(folder); if (action === 'folder-delete') return deleteFolder(folder); if (action === 'sort-standard' || action === 'sort-series') { sortModes.set(folder.id, action === 'sort-series' ? '序列' : '标准'); await selectFolder(selectedFolderId); message(`当前文件夹及子文件夹已按“${sortModes.get(folder.id)}”排序。`); return } if (action === 'file-open') return openDefault(item); if (action === 'file-location') return showLocation(item); if (action === 'file-copy') { await window.bookManager.copyFileName(item.displayName); message('已复制文件名。'); return } if (action === 'file-delete') return deleteItem(item); if (action === 'file-delete-underlying') return deleteUnderlying(item); if (action === 'file-rename') return renameItem(item); if (action === 'file-move') return moveItem(item); if (action === 'file-mirror') return mirrorItem(item); if (action === 'file-replace') return replaceDocument(item) }
+async function batchAction(action, target) {
+  const expectedLibrary = libraryId
+  const expectedFolder = selectedFolderId
+  const objects = target.objects.map(object => ({ ...object }))
+  const destination = action === 'delete' ? null : await chooseFolder(action === 'move' ? '选择移动目标文件夹' : '选择镜像目标文件夹')
+  if (action !== 'delete' && !destination) return
+  if (!expectedLibrary || libraryId !== expectedLibrary || (target.scope === 'content' && selectedFolderId !== expectedFolder)) throw new Error('书库或当前文件夹已更改，请重新选择')
+  const result = await window.bookManager.batch({ action, library_id: expectedLibrary, objects, target_id: destination })
+  if (!result) return
+  selections.clear(target.scope)
+  await refresh()
+  message('批量操作已完成：文件夹 ' + result.folders + ' 个，文件 ' + result.files + ' 个。')
+}
+async function contextAction(action) { const target = contextTarget; closeContext(); if (!target) return; if (action.startsWith('batch-')) return batchAction(action.slice(6), target); const folder = target.folder; const item = target.item; if (action === 'folder-open') return selectFolder(folder.id); if (action === 'folder-create') return createFolder(folder.id); if (action === 'folder-rename') return renameFolder(folder); if (action === 'folder-move') return moveFolder(folder); if (action === 'folder-export') return exportFolder(folder); if (action === 'folder-delete') return deleteFolder(folder); if (action === 'sort-standard' || action === 'sort-series') { sortModes.set(folder.id, action === 'sort-series' ? '序列' : '标准'); await selectFolder(selectedFolderId); message(`当前文件夹及子文件夹已按“${sortModes.get(folder.id)}”排序。`); return } if (action === 'file-open') return openDefault(item); if (action === 'file-location') return showLocation(item); if (action === 'file-copy') { await window.bookManager.copyFileName(item.displayName); message('已复制文件名。'); return } if (action === 'file-delete') return deleteItem(item); if (action === 'file-delete-underlying') return deleteUnderlying(item); if (action === 'file-rename') return renameItem(item); if (action === 'file-move') return moveItem(item); if (action === 'file-mirror') return mirrorItem(item); if (action === 'file-replace') return replaceDocument(item) }
 async function action(name) { closeMenus(); if (name === 'undo-library') { if (await undoController.undo()) message('已撤销上一步书库操作。'); return }; if (name === 'import-file') return importFile(); if (name === 'add-folder') return importFolder(); if (name === 'create-folder') return createFolder(); if (name === 'open-selected') return openDefault(); if (name === 'show-location-selected') return showLocation(); if (name === 'rename-selected') return renameItem(); if (name === 'save-text') return saveOpenCacheChanges(); if (name === 'crawl') return crawl(); if (name === 'data-location') return dataLocation(); if (name === 'cache-settings') return cacheSettings(); if (name === 'help') return help(); if (name === 'shortcuts') return shortcutDialog(); if (name === 'search') return openSearch() }
 
 function moveListSelection(event, container, folderIdForParent) {
@@ -1049,7 +1106,7 @@ function moveListSelection(event, container, folderIdForParent) {
   const next = nextRowIndex(rows.length, rows.indexOf(document.activeElement), event.key)
   if (next < 0) return
   event.preventDefault()
-  rows[next].focus(); if (container === contentList) markContentSelection(rows[next])
+  rows[next].focus(); if (container === contentList && selections.values('content').length <= 1) markContentSelection(rows[next])
 }
 function focusedRow(container) {
   const active = document.activeElement
@@ -1067,13 +1124,15 @@ contentList.addEventListener('keydown', event => {
         if (!loaded) return
         const updated = [...contentList.querySelectorAll('button')].filter(button => button.offsetParent !== null)
         const next = updated[before]
-        if (next) { next.focus(); markContentSelection(next) }
+        if (next) { next.focus(); if (selections.values('content').length <= 1) markContentSelection(next) }
       }).catch(error)
       return
     }
   }
   moveListSelection(event, contentList, () => selectedFolderId)
 })
+contentList.addEventListener('click', event => { if (event.target === contentList) { clearContentSelection(); setSelectedItem(null) } })
+folderTree.addEventListener('click', event => { if (event.target === folderTree) { selections.clear('tree'); renderSelections() } })
 contentList.addEventListener('scroll', scheduleLoadMoreCheck, { passive: true })
 folderTree.addEventListener('keydown', event => {
   if (isContextMenuKey(event)) { if (openContextForRow(focusedRow(folderTree))) event.preventDefault(); return }
