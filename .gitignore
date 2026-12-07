@@ -5,12 +5,13 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
-venv/
+
 
 # Local agent instructions and runtime state
 /AGENTS.md
 /.dsh/
 /.agent-teams/
+/.archify/
 
 # User library data and legacy database
 BookManagerData/
