@@ -870,7 +870,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 store.move_item(item_id, int(payload["targetFolderId"]))
                 self._operation_document_name = store.get_item(item_id).display_name
             elif action == "mirror":
-                mirror_id = store.mirror_item(item_id, int(payload["targetFolderId"]))
+                mirror_id = store.create_mirror(item_id, int(payload["targetFolderId"]))
                 self._operation_document_name = store.get_item(mirror_id).display_name
                 self._operation_details["created_mirror_count"] = 1
                 self._send_json(HTTPStatus.CREATED, {"itemId": mirror_id})

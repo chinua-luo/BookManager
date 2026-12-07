@@ -37,6 +37,94 @@ class UndoStoreTests(unittest.TestCase):
         self.assertTrue(after.stored_path.is_file())
         self.assertIsNone(self.store.undo_status()['operation_id'])
 
+    def test_single_mirror_undo_preserves_original_and_existing_mirrors(self):
+        source = self.store.add_local_file(self.source, 1, tags=['first', 'second'], note='note')
+        target = self.store.create_folder(1, 'target')
+        earlier = self.store.mirror_item(source, target)
+        original = self.store.get_item(source)
+        existing = self.store.get_item(earlier)
+        mirror = self.store.create_mirror(source, target)
+        status = self.store.undo_status()
+        self.assertEqual(status['summary'], '创建镜像')
+        self.assertEqual(self.store.get_item(mirror).tags, original.tags)
+        self.undo()
+        with self.assertRaises(ValueError):
+            self.store.get_item(mirror)
+        self.assertEqual(self.store.get_item(source), original)
+        self.assertEqual(self.store.get_item(earlier), existing)
+        self.assertTrue(original.stored_path.is_file())
+
+    def test_batch_mirror_is_one_atomic_undo(self):
+        first = self.store.add_local_file(self.source, 1, tags=['first'], note='note')
+        other_source = self.root / 'second.txt'
+        other_source.write_text('different', encoding='utf-8')
+        second = self.store.add_local_file(other_source, 1, tags=['second'])
+        target = self.store.create_folder(1, 'target')
+        old_items = [self.store.get_item(first), self.store.get_item(second)]
+        objects = [{'kind': 'file', 'id': first}, {'kind': 'file', 'id': second}]
+        self.store.batch_mirror(self.store.undo_status()['library_id'], objects, target)
+        mirrors = self.store.list_items(target)
+        self.assertEqual(len(mirrors), 2)
+        self.assertEqual(self.store.undo_status()['summary'], '批量创建镜像')
+        self.undo()
+        self.assertEqual(self.store.list_items(target), [])
+        self.assertEqual([self.store.get_item(first), self.store.get_item(second)], old_items)
+        self.assertTrue(all(item.stored_path.is_file() for item in old_items))
+
+    def test_batch_mirror_undo_failure_rolls_back_and_retains_record(self):
+        first = self.store.add_local_file(self.source, 1, tags=['first'])
+        target = self.store.create_folder(1, 'target')
+        self.store.batch_mirror(self.store.undo_status()['library_id'], [{'kind': 'file', 'id': first}], target)
+        status = self.store.undo_status()
+        before = self.store.list_items(target)
+        def authorizer(action, arg1, arg2, database, trigger):
+            if action == sqlite3.SQLITE_DELETE and arg1 == 'items':
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        self.store.conn.set_authorizer(authorizer)
+        try:
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.undo()
+        finally:
+            self.store.conn.set_authorizer(None)
+        self.assertEqual(self.store.list_items(target), before)
+        self.assertEqual(self.store.undo_status(), status)
+        self.undo()
+        self.assertEqual(self.store.list_items(target), [])
+
+    def test_batch_mirror_failure_rolls_back_and_keeps_previous_undo(self):
+        first = self.store.add_local_file(self.source, 1, tags=['first'])
+        other_source = self.root / 'second.txt'
+        other_source.write_text('different', encoding='utf-8')
+        second = self.store.add_local_file(other_source, 1, tags=['second'])
+        target = self.store.create_folder(1, 'target')
+        before = self.store.undo_status()
+        original = self.store.mirror_item
+        def fail_second(item_id, target_id):
+            if item_id == second:
+                raise ValueError('injected')
+            return original(item_id, target_id)
+        with mock.patch.object(self.store, 'mirror_item', side_effect=fail_second):
+            with self.assertRaisesRegex(ValueError, 'injected'):
+                self.store.batch_mirror(before['library_id'], [{'kind': 'file', 'id': first}, {'kind': 'file', 'id': second}], target)
+        self.assertEqual(self.store.list_items(target), [])
+        self.assertEqual(self.store.undo_status(), before)
+
+    def test_internal_mirror_does_not_capture_an_import_as_undo(self):
+        first = self.store.add_local_file(self.source, 1)
+        target = self.store.create_folder(1, 'target')
+        self.store.mirror_item(first, target)
+        self.assertIsNone(self.store.undo_status()['operation_id'])
+
+    def test_later_write_invalidates_mirror_undo(self):
+        first = self.store.add_local_file(self.source, 1)
+        target = self.store.create_folder(1, 'target')
+        mirror = self.store.create_mirror(first, target)
+        self.assertTrue(self.store.undo_status()['operation_id'])
+        self.store.add_local_file(self.source, target)
+        self.assertIsNone(self.store.undo_status()['operation_id'])
+        self.assertEqual(self.store.get_item(mirror).document_id, self.store.get_item(first).document_id)
+
     def test_folder_operations_and_noop(self):
         folder = self.store.create_folder(1, 'one')
         self.store.rename_folder(folder, 'two')

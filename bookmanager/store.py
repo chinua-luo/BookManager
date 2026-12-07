@@ -1835,7 +1835,7 @@ class LibraryStore:
             self.delete_folder(folder.id)
         return {"folders": len(folders), "files": len(items)}
 
-    @_library_write()
+    @_library_write('批量创建镜像')
     def batch_mirror(self, library_id: str, objects: list[dict], target_id: int) -> dict:
         folders, items = self._batch_selection(library_id, objects)
         if folders:
@@ -2254,6 +2254,12 @@ class LibraryStore:
             "SELECT id FROM documents WHERE current_hash = ? ORDER BY id LIMIT 1", (blob_hash,)
         ).fetchone()
         return None if row is None else int(row["id"])
+
+    @_library_write('创建镜像')
+    def create_mirror(self, item_id: int, target_folder_id: int) -> int:
+        # Import and automatic Article mirrors use mirror_item directly and
+        # remain part of their enclosing operation rather than becoming undoable.
+        return self.mirror_item(item_id, target_folder_id)
 
     @_library_write()
     def mirror_item(

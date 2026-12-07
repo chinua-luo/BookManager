@@ -65,7 +65,10 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.batch_mirror(self.library, [self.file()], self.a)
         self.store.batch_mirror(self.library, [self.file()], self.b)
-        self.assertIsNone(self.store.undo_status()['operation_id'])
+        status = self.store.undo_status()
+        self.assertEqual(status['summary'], '批量创建镜像')
+        self.store.undo(self.library, status['operation_id'])
+        self.assertEqual(self.store.get_item(self.item).tags, ('tag',))
 
     def test_folder_name_conflict_and_duplicate_document_do_not_change_data(self):
         self.store.create_folder(self.b, 'C')

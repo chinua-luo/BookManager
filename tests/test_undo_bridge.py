@@ -69,6 +69,16 @@ class UndoBridgeTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_single_mirror_endpoint_uses_undoable_operation(self):
+        store = mock.Mock()
+        store.create_mirror.return_value = 42
+        handler = self.handler(store)
+        handler._operation_details = {}
+        handler._item_action(7, 'mirror', {'targetFolderId': 9})
+        store.create_mirror.assert_called_once_with(7, 9)
+        store.mirror_item.assert_not_called()
+        store.close.assert_called_once()
+
     def test_status_and_undo_delegate_and_close(self):
         store = mock.Mock()
         status = {'library_id': 'lib', 'operation_id': 'op', 'summary': 'Rename'}
