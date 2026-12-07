@@ -141,6 +141,23 @@ class BuildAndParseTests(unittest.TestCase):
             "Author.pdf",
         )
 
+    def test_chinese_separator_and_legacy_parse(self) -> None:
+        values = parts(series_abbr="ABC", number="1", main_title="主标题", subtitle="副标题", edition="2", authors="作者", edition_language="中文")
+        expected = "ABC001 主标题•副标题•第二版 _ 作者.pdf"
+        self.assertEqual(build_structured_file_name(values), expected)
+        parsed = parse_structured_file_name(expected)
+        self.assertEqual((parsed.main_title, parsed.subtitle, parsed.edition, parsed.edition_language), ("主标题", "副标题", "2", "中文"))
+        self.assertEqual(build_structured_file_name(parsed), expected)
+        first = build_structured_file_name(parts(main_title="主标题", subtitle="副标题", edition_language="中文"))
+        self.assertEqual(first, "主标题•副标题.pdf")
+        self.assertEqual(parse_structured_file_name(first).edition_language, "中文")
+        legacy = parse_structured_file_name("ABC001 主标题 - 副标题 - 第二版 _ 作者.pdf")
+        self.assertEqual((legacy.main_title, legacy.subtitle, legacy.edition, legacy.edition_language), ("主标题", "副标题", "2", "中文"))
+        self.assertEqual(build_structured_file_name(legacy), expected)
+        multiple = parse_structured_file_name("主标题•副标题•附加内容.pdf")
+        self.assertEqual(build_structured_file_name(multiple), "主标题•副标题•附加内容.pdf")
+        self.assertEqual(build_structured_file_name(parts(main_title="Title", subtitle="Subtitle", edition="2", authors="Author")), "Title - Subtitle - 2nd Edition _ Author.pdf")
+
     def test_round_trips_canonical_names(self) -> None:
         for name in (
             "QFT007 Quantum Fields - A Course - 2nd Edition _ Weinberg.pdf",

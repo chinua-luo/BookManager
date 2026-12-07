@@ -118,7 +118,8 @@ def build_structured_file_name(parts: StructuredFileName) -> str:
     series_number = f"{normalized.series_abbr}{normalized.number}"
     leading = " ".join(segment for segment in (series_number, normalized.main_title) if segment)
     segments = [leading, normalized.subtitle, edition_label]
-    prefix = " - ".join(segment for segment in segments if segment)
+    separator = "•" if normalized.edition_language == "中文" else " - "
+    prefix = separator.join(segment for segment in segments if segment)
     if not prefix and not normalized.authors:
         raise NamingValidationError("文件名整体不能为空")
     if edition_label:
@@ -138,14 +139,16 @@ def parse_structured_file_name(file_name: str) -> Optional[StructuredFileName]:
         return None
 
     left, authors = split_author_segment(stem)
-    segments = [segment.strip() for segment in left.split(" - ") if segment.strip()]
+    # Legacy names use " - "; newer Chinese names use U+2022.
+    separator = "•" if "•" in left and " - " not in left else " - "
+    segments = [segment.strip() for segment in left.split(separator) if segment.strip()]
     edition = "1"
     if segments and (EDITION_LABEL_PATTERN.match(segments[-1]) or CHINESE_EDITION_LABEL_PATTERN.match(segments[-1])):
         edition_segment = segments.pop()
         edition = parse_edition_number(edition_segment)
         edition_language = "中文" if CHINESE_EDITION_LABEL_PATTERN.match(edition_segment) else "英文"
     else:
-        edition_language = "英文"
+        edition_language = "中文" if separator == "•" else "英文"
 
     series_abbr = ""
     number = ""
@@ -165,7 +168,8 @@ def parse_structured_file_name(file_name: str) -> Optional[StructuredFileName]:
         main_title = segments[0]
         segments = segments[1:]
     if segments:
-        subtitle = segments[0]
+        # Preserve extra bullets in imported names rather than discarding text.
+        subtitle = separator.join(segments) if separator == "•" else segments[0]
 
     return StructuredFileName(
         series_abbr=series_abbr,

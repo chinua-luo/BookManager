@@ -61,6 +61,16 @@ function harness({ fail = null, metadataResult = { extracted: false }, metadataP
   return { ...functions, controller, dialogs, sent, saved, focused: () => focused, askCount: () => askCount, setTree: value => { currentTree = value } }
 }
 
+test('filename preview uses the selected language separator', async () => {
+  const start = renderer.indexOf('function nameDisplay(')
+  const end = renderer.indexOf('\n', start)
+  const nameDisplay = new Function(`${renderer.slice(start, end)}; return nameDisplay`)()
+  const fields = { seriesAbbr: 'ABC', number: '001', mainTitle: '主标题', subtitle: '副标题', edition: '2', authors: '作者', extension: '.pdf' }
+  assert.equal(nameDisplay({ ...fields, editionLanguage: '中文' }), 'ABC001 主标题•副标题•第二版 _ 作者.pdf')
+  assert.equal(nameDisplay({ ...fields, editionLanguage: '英文' }), 'ABC001 主标题 - 副标题 - 2nd Edition _ 作者.pdf')
+  assert.equal(nameDisplay({ ...fields, edition: '1', editionLanguage: '中文' }), 'ABC001 主标题•副标题 _ 作者.pdf')
+})
+
 test('folder chooser presents one labelled checkbox and complete path per flat row', async () => {
   const h = harness()
   const chosen = h.chooseImportFolders([2])
