@@ -46,14 +46,30 @@ test('confirmation names and locations come from the authenticated backend', asy
   assert.ok(prompt.includes('\n'))
 })
 
-test('single-item and folder deletion warn about exit cleanup', async () => {
-  const messages = []
+test('single mirror deletion prompt reflects verified mirror count', async () => {
+  let mirrorCount = 1
+  let message = ''
   const service = createSensitiveActions({ trusted: () => true,
-    read: async () => ({ name: 'Book', folderPath: 'Library', mirrorCount: 1, folderCount: 0, itemCount: 1 }),
-    confirm: async (_title, text) => { messages.push(text); return false }, post: async () => {} })
+    read: async () => ({ name: 'Book', folderPath: 'Library', mirrorCount }),
+    confirm: async (_title, text) => { message = text; return false }, post: async () => { throw Error('unexpected post') } })
   await service({}, 'delete-item', 1)
+  assert.equal(message, '删除此唯一镜像？\n对象编号：1\n文件：Book\n书库路径：Library\n同一底层文档的镜像：1 个')
+  mirrorCount = 3
+  await service({}, 'delete-item', 1)
+  assert.equal(message, '删除此镜像？\n对象编号：1\n文件：Book\n书库路径：Library\n同一底层文档的镜像：3 个')
+  for (const invalid of [0, -1, null, '1', undefined]) {
+    mirrorCount = invalid
+    await assert.rejects(service({}, 'delete-item', 1), /Invalid mirror count/)
+  }
+})
+
+test('folder deletion retains its exit cleanup warning', async () => {
+  let message = ''
+  const service = createSensitiveActions({ trusted: () => true,
+    read: async () => ({ name: 'Book', folderPath: 'Library', folderCount: 0, itemCount: 1 }),
+    confirm: async (_title, text) => { message = text; return false }, post: async () => {} })
   await service({}, 'delete-folder', 2)
-  for (const text of messages) assert.match(text, /正常退出时永久清理/)
+  assert.match(message, /正常退出时永久清理/)
 })
 
 test('rejects other frames, origins, unknown actions and bad identifiers before posting', async () => {
