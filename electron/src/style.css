@@ -120,6 +120,12 @@ h2 { font-size: 13px; }
 
 .name-field-error { color: #c33b35; display: block; margin-top: 4px; }
 .form-grid input[aria-invalid="true"] { border-color: #c33b35; }
+.metadata-candidates { min-width: 0; padding: 10px; border: 1px solid #d9e0e3; background: #f7f9fa; }
+.metadata-candidates[hidden] { display: none; }
+.metadata-candidates > strong { display: block; margin-bottom: 4px; font-size: 13px; }
+.metadata-candidate-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.metadata-candidate-value { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.metadata-candidate-row button { flex-shrink: 0; }
 
 .import-targets { min-width: 0; }
 .import-target-header, .import-target-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

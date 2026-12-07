@@ -400,7 +400,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
     const form = document.createElement('form'); form.className = 'form-grid name-form'; const controls = {}; const fieldErrors = {}; const keys = [['系列缩写', 'seriesAbbr'], ['编号', 'number'], ['主标题名', 'mainTitle'], ['副标题名', 'subtitle'], ['版本号', 'edition'], ['作者信息', 'authors'], ['扩展名', 'extension']]
     const importMode = options.importMode === true
     let targetIds = options.initial?.folderIds || options.initialFolderIds || (importMode && selectedFolderId ? [selectedFolderId] : [])
-    let dialog = null; let allowDismiss = false; let importSubmitting = false
+    let dialog = null; let allowDismiss = false; let importSubmitting = false; let dialogOpen = true
     const importIssue = element('p', 'import-status dialog-hint span-2'); importIssue.setAttribute('role', 'alert')
     const targets = element('section', 'import-targets span-2')
     const targetList = element('div', 'import-target-list')
@@ -437,16 +437,44 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
       form.append(targets, importIssue); renderTargets()
     }
     if (sourcePath) { const paste = document.createElement('label'); paste.className = 'span-2'; paste.textContent = '复制文本识别名称字符段'; const textarea = document.createElement('textarea'); textarea.rows = 2; const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'dialog-button'; apply.textContent = '应用文本'; apply.addEventListener('click', async () => { const value = textarea.value.trim(); if (!value) { notice({ title: '请检查输入', msg: '请先粘贴名称文本。', errorType: 'name_text_required' }); return } try { const result = await window.bookManager.post('/api/name-parse', { text: value }); const includesExtension = /\.[A-Za-z0-9]{1,10}\s*$/.test(value); keys.forEach(([, key]) => { if (key !== 'extension' || includesExtension) controls[key].value = result.nameParts[key] || '' }); languageSelect.value = result.nameParts.editionLanguage || languageSelect.value; refreshPreview() } catch (issue) { error(issue) } }); paste.append(textarea, apply); form.append(paste) }
+    const metadata = document.createElement('p'); metadata.className = 'dialog-hint span-2'; metadata.setAttribute('role', 'status'); metadata.setAttribute('aria-live', 'polite'); const metadataCandidates = element('section', 'metadata-candidates span-2'); metadataCandidates.hidden = true; form.append(metadata, metadataCandidates)
     for (const [label, key] of keys) { const field = document.createElement('label'); field.textContent = label; const input = document.createElement('input'); input.value = candidate[key] || (key === 'edition' ? '1' : ''); input.addEventListener('input', () => { input.removeAttribute('aria-invalid'); fieldErrors[key].textContent = ''; refreshPreview() }); const hint = element('small', 'name-field-error', ''); hint.id = `name-error-${key}`; hint.setAttribute('role', 'alert'); input.setAttribute('aria-describedby', hint.id); fieldErrors[key] = hint; field.append(input, hint); form.append(field); controls[key] = input }
     const language = document.createElement('label'); language.textContent = '版本语言'; const languageSelect = document.createElement('select'); languageSelect.className = 'dialog-select'; languageSelect.append(new Option('英文'), new Option('中文')); languageSelect.value = candidate.editionLanguage || '英文'; languageSelect.addEventListener('change', refreshPreview); language.append(languageSelect); form.append(language)
     const caseOption = document.createElement('label'); caseOption.textContent = '主、副标题格式'; const caseSelect = document.createElement('select'); caseSelect.className = 'dialog-select'; caseSelect.append(new Option('原样'), new Option('驼峰化')); caseOption.append(caseSelect); form.append(caseOption)
     const note = document.createElement('label'); note.className = 'span-2'; note.textContent = '备注（不加入文件名）'; const noteInput = document.createElement('input'); noteInput.value = options.initial?.note ?? item?.note ?? ''; note.append(noteInput); form.append(note)
     const tags = document.createElement('label'); tags.className = 'span-2'; tags.textContent = '标签（以逗号分隔，不加入文件名）'; const tagRow = document.createElement('div'); tagRow.className = 'tag-input-row'; const tagsInput = document.createElement('input'); tagsInput.value = (options.initial?.tags || item?.tags || []).join(', '); const selectTags = document.createElement('button'); selectTags.type = 'button'; selectTags.className = 'dialog-button'; selectTags.textContent = '选择标签'; selectTags.addEventListener('click', () => openTagPicker(tagsInput).catch(error)); tagRow.append(tagsInput, selectTags); tags.append(tagRow); form.append(tags)
-    const previewName = document.createElement('div'); previewName.className = 'name-preview span-2'; const metadata = document.createElement('p'); metadata.className = 'dialog-hint span-2'; form.append(previewName, metadata)
+    const previewName = document.createElement('div'); previewName.className = 'name-preview span-2'; form.append(previewName)
     function data() { const values = {}; keys.forEach(([, key]) => { values[key] = controls[key].value.trim() }); if (caseSelect.value === '驼峰化') { values.mainTitle = titleCase(values.mainTitle); values.subtitle = titleCase(values.subtitle) }; values.editionLanguage = languageSelect.value; return values }
     function refreshPreview() { previewName.textContent = nameDisplay(data()) || '待补全：文件名整体不能为空' }
     refreshPreview()
-    if (sourcePath && !options.initial) { metadata.textContent = '正在后台分析文件元数据…'; (options.dropItem ? window.bookManager.dropMetadata(options.dropItem.batchId, options.dropItem.itemId) : window.bookManager.post('/api/name-metadata', { path: sourcePath })).then(result => { metadata.textContent = result.message || (result.extracted ? '已提取文件元数据，可检查并修改。' : '未提取到可用元数据，请手动填写名称信息。'); if (result.extracted && !importSubmitting && !options.controller?.pending) keys.forEach(([, key]) => { if (!controls[key].value.trim() && result.nameParts[key]) controls[key].value = result.nameParts[key] }); refreshPreview() }).catch(value => { console.error(value); metadata.textContent = '未能分析文件内容，可手动填写名称信息。' }) }
+    if (sourcePath && !options.initial) {
+      metadata.textContent = '正在后台分析文件元数据…'
+      const request = options.dropItem ? window.bookManager.dropMetadata(options.dropItem.batchId, options.dropItem.itemId) : window.bookManager.post('/api/name-metadata', { path: sourcePath })
+      request.then(result => {
+        if (!dialogOpen) return
+        metadata.textContent = result.message || (result.extracted ? '已生成内容分析候选。' : '未提取到可用元数据，请手动填写名称信息。')
+        if (!result.extracted || !result.nameParts || typeof result.nameParts !== 'object') return
+        const entries = keys.filter(([, key]) => key !== 'extension' && typeof result.nameParts[key] === 'string' && result.nameParts[key].trim())
+        if (!entries.length) return
+        metadataCandidates.replaceChildren(element('strong', '', '内容分析候选'), element('p', 'dialog-hint', '候选可能包含文件名回退值；不会自动修改表单。点击“应用”仅替换对应字段，请核对后导入。'))
+        for (const [label, key] of entries) {
+          const value = result.nameParts[key].trim()
+          const row = element('div', 'metadata-candidate-row')
+          const text = element('span', 'metadata-candidate-value', label + '：' + value)
+          const apply = element('button', 'dialog-button', '应用'); apply.type = 'button'
+          apply.disabled = importSubmitting || !!options.controller?.pending
+          apply.setAttribute('aria-label', '应用' + label + '候选：' + value)
+          apply.addEventListener('click', () => {
+            if (!dialogOpen || importSubmitting || options.controller?.pending) return
+            controls[key].value = value
+            controls[key].removeAttribute('aria-invalid'); fieldErrors[key].textContent = ''
+            refreshPreview()
+          })
+          row.append(text, apply); metadataCandidates.append(row)
+        }
+        metadataCandidates.hidden = false
+      }).catch(value => { if (!dialogOpen) return; console.error(value); metadata.textContent = '未能分析文件内容，可手动填写名称信息。' })
+    }
     function readValues() {
       const values = { nameParts: data(), note: noteInput.value.trim(), tags: tagsInput.value.split(',').map(value => value.trim()).filter(Boolean) }
       if (importMode) { values.path = sourcePath; values.folderIds = [...targetIds] }
@@ -488,7 +516,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
         }
       }
     }
-    dialog = modal(title, form, { wide: true, canDismiss: () => !importMode || !options.controller.pending || allowDismiss, onDismiss: () => resolve(null), buttons: [
+    dialog = modal(title, form, { wide: true, canDismiss: () => !importMode || !options.controller.pending || allowDismiss, onDismiss: () => { dialogOpen = false; resolve(null) }, buttons: [
       { label: '取消', action: async close => { if (importMode && options.controller.pending) { if (!(await ask('关闭导入窗口', options.dropItem ? '导入结果尚未确认，关闭窗口不会取消后台导入。请检查书库结果后再操作。' : '导入结果尚未确认，关闭窗口不会取消后台导入。下次点击“导入文件”可继续确认。'))) return; allowDismiss = true }; resolve(null); close() } },
       { label: importMode ? `导入到 ${targetIds.length} 个文件夹` : '确定', primary: true, action: submit }
     ] })
