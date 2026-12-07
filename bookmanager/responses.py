@@ -39,7 +39,13 @@ def failure_details(error: BaseException | str, path: str = '', status: int = 40
         kind, msg = 'unsafe_file_type', '该文件类型不允许用系统默认程序打开，请使用预览或手动处理'
     elif 'UnsafeUrl' in type(error).__name__:
         kind, msg = 'unsafe_address', '目标地址属于内网 / 回环地址或不安全地址，已被安全策略拦截'
-    elif '不支持' in text and '格式' in text:
+    else:
+        kind, msg = _remaining_failure(error, text, path, status)
+    return {'level': 'error', 'error_type': kind, 'msg': msg}
+
+
+def _remaining_failure(error: BaseException | str, text: str, path: str, status: int) -> tuple[str, str]:
+    if '不支持' in text and '格式' in text:
         kind, msg = 'unsupported_format', '该文件格式不支持，无法导入书库'
     elif isinstance(error, FileNotFoundError) or text in {'无法读取文件', '无法读取文件夹'}:
         kind, msg = 'file_unavailable', '文件或文件夹不存在或无法读取，请检查后重试'
@@ -47,7 +53,13 @@ def failure_details(error: BaseException | str, path: str = '', status: int = 40
         kind, msg = 'invalid_name', str(error)
     elif hasattr(error, 'import_error_type'):
         kind, msg = error.import_error_type, str(error)
-    elif '/import' in path:
+    else:
+        return _path_failure(text, path)
+    return kind, msg
+
+
+def _path_failure(text: str, path: str) -> tuple[str, str]:
+    if '/import' in path:
         kind, msg = 'import_failed', '文件导入失败，请检查文件是否可读取且内容完整'
     elif '/search' in path:
         kind, msg = 'search_failed', '搜索执行失败，请检查搜索条件后重试'
@@ -67,7 +79,7 @@ def failure_details(error: BaseException | str, path: str = '', status: int = 40
         kind, msg = 'document_operation_failed', '文件操作失败，请检查文件状态及访问权限后重试'
     else:
         kind, msg = 'operation_failed', '未能完成操作，请检查输入和文件状态后重试'
-    return {'level': 'error', 'error_type': kind, 'msg': msg}
+    return kind, msg
 
 
 def response_envelope(status: int, payload: dict[str, Any], path: str = '', *, error: BaseException | str | None = None) -> dict[str, Any]:

@@ -8,6 +8,7 @@ JSON DTOs and are intentionally out of scope.
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -18,6 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from bookmanager.bridge import BridgeServer
+from bookmanager.naming import NamingValidationError
+from bookmanager.responses import failure_details
 
 ENVELOPE_KEYS = {'ok', 'level', 'error_type', 'msg', 'data', 'stats'}
 ITEM_KEYS = {
@@ -65,6 +68,40 @@ SETTINGS_CACHE_KEYS = {
     'clearOpenOnExit',
     'usage',
 }
+
+
+class FailureDetailsUnitTests(unittest.TestCase):
+    def test_priority_and_path_classification_contract(self):
+        class ExportError(Exception):
+            export_error_type = 'export_folder_missing'
+
+        class UnknownExport(Exception):
+            export_error_type = 'future_export_kind'
+
+        class ImportErrorWithEmptyType(Exception):
+            import_error_type = ''
+
+        cases = [
+            (OSError(errno.ENOSPC, 'secret'), '/search', 401, 'disk_full', '剩余空间不足，无法完成本次操作'),
+            (PermissionError('secret'), '/import', 401, 'permission_denied', '无法访问所需文件，请检查文件夹权限'),
+            (ExportError('secret'), '/settings', 404, 'export_folder_missing', '要导出的文件夹不存在，请刷新后重试'),
+            (UnknownExport('secret'), '', 400, 'future_export_kind', '导出失败，请检查源文件和目标位置后重试'),
+            (NamingValidationError('名称无效'), '', 400, 'invalid_name', '名称无效'),
+            (NamingValidationError('名称无效'), '', 500, 'operation_failed', '未能完成操作，请检查输入和文件状态后重试'),
+            (ImportErrorWithEmptyType('known'), '/search', 400, '', 'known'),
+            ('打开副本与书库版本冲突', '/search', 400, 'search_failed', '搜索执行失败，请检查搜索条件后重试'),
+            ('打开副本与书库版本冲突', '/settings', 400, 'open_cache_conflict', '书库和打开副本的版本不同。已保留两份内容，请从 open_cache 另存编辑稿后处理。'),
+            ('secret', '/settings/cache/clear', 400, 'cache_clear_failed', '缓存清理失败，请关闭正在使用缓存文件的程序后重试'),
+            ('secret', '/settings/data', 400, 'migration_failed', '数据迁移失败，请检查目标文件夹为空且具有写入权限'),
+            ('secret', '/settings', 400, 'settings_failed', '设置保存失败，请检查输入内容和文件夹权限后重试'),
+            ('secret', '/documents', 400, 'document_operation_failed', '文件操作失败，请检查文件状态及访问权限后重试'),
+            ('secret', '/unrecognized', 400, 'operation_failed', '未能完成操作，请检查输入和文件状态后重试'),
+        ]
+        for error, path, status, kind, message in cases:
+            with self.subTest(error=error, path=path, status=status):
+                self.assertEqual(failure_details(error, path, status), {
+                    'level': 'error', 'error_type': kind, 'msg': message,
+                })
 
 
 class ResponseContractTests(unittest.TestCase):
