@@ -126,6 +126,110 @@ def _safe_failure(error: Exception) -> dict[str, str]:
     return {'errorType': details['error_type'], 'message': details['msg']}
 
 
+_NO_RECEIPT = object()
+
+
+def _replay_request(store, source, request_id, fingerprint, details):
+    row = store.conn.execute('SELECT * FROM import_requests WHERE request_id=?', (request_id,)).fetchone()
+    if row is not None:
+        details['replayed'] = True
+        if row['fingerprint'] != fingerprint:
+            raise ImportProblem('request_conflict', '同一请求标识对应的导入内容不同，请先确认原请求结果。')
+        if row['state'] == 'success':
+            if source.is_file():
+                if source.is_symlink() or sha256_file(source)[0] != row['content_hash']:
+                    raise ImportProblem('request_conflict', '源文件内容已变化，请先确认原请求结果后重新导入。')
+            details['replayed'] = True
+            return json.loads(row['result_json'])['result']
+        if row['state'] == 'failed':
+            failure = json.loads(row['result_json'])
+            raise ImportProblem(failure['errorType'], failure['message'])
+        # Pending from another owner is never guessed to be a failure here.
+        raise ImportProblem('import_pending', '上次导入结果仍待确认，请查询结果后再操作。')
+    return _NO_RECEIPT
+
+
+def _write_targets(store, source, folder_ids, parts, note, tags, prepared, blob_hash, details, preserve_existing_article):
+    document_id = store._find_document_by_hash(blob_hash)
+    original_ids = {int(row['id']) for row in store.conn.execute('SELECT id FROM items WHERE document_id=?', (document_id,))} if document_id else set()
+    created = []; existing = []
+    for folder_id in folder_ids:
+        details['target_folder_id'] = folder_id
+        found = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (folder_id, document_id)).fetchone() if document_id else None
+        if found:
+            (existing if int(found['id']) in original_ids else created).append(int(found['id']))
+            continue
+        # The first item also applies the existing article-tag rule, within
+        # this same transaction; later targets reuse any auto-created item.
+        if document_id is None or not created:
+            item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared,
+                                           _preserve_existing_article=preserve_existing_article)
+            document_id = store.get_item(item_id).document_id
+        else:
+            item_id = store.mirror_item(created[0], folder_id, parts, note, tags)
+        created.append(item_id)
+    return document_id, original_ids, created, existing
+
+
+def _write_automatic_article(store, folder_ids, parts, note, tags, document_id, original_ids, created, existing, preserve_existing_article):
+    # Even when all selected targets existed, article tagging follows its
+    # existing semantics without replacing their names, notes or tags.
+    auto = []
+    if any(tag.casefold() == 'article' for tag in tags):
+        articles = next((folder for folder in store.folders(1) if folder.name.casefold() == 'articles'), None)
+        if articles is None:
+            article_folder = store.create_folder(1, 'Articles')
+        else:
+            article_folder = articles.id
+        previous = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (article_folder, document_id)).fetchone()
+        if previous:
+            auto_id = int(previous['id'])
+            if not preserve_existing_article and not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
+                store._replace_item_tags(auto_id, (*store.get_item(auto_id).tags, 'article'))
+        else:
+            auto_id = store.mirror_item((created + existing)[0], article_folder, parts, note, tags)
+        if article_folder not in folder_ids:
+            auto.append({'itemId': auto_id, 'folderId': article_folder, 'folderPath': store.folder_path(article_folder), 'created': auto_id not in original_ids})
+    return auto
+
+
+def _validate_import_source(source):
+    # This check follows pending registration; extension validation precedes it.
+    if source.is_symlink() or not source.is_file():
+        raise ImportProblem('file_unavailable', '源文件不存在、不可读取或为软链接，请重新选择。')
+    validate_supported_document(source)
+
+
+def _committed_result_after_error(store, registered, request_id):
+    # Query even when registration did not finish, preserving error ordering.
+    row = store.conn.execute('SELECT state,result_json FROM import_requests WHERE request_id=?', (request_id,)).fetchone()
+    if registered and row is not None and row['state'] == 'success':
+        return json.loads(row['result_json'])['result']
+    return _NO_RECEIPT
+
+
+def _cleanup_failed_import(store, prepared, registered, request_id, error):
+    if prepared is not None:
+        try:
+            prepared.temp_path.unlink(missing_ok=True)
+        except OSError:
+            record_exception('import.cleanup_failed', data_home=store.home, request_id=request_id)
+        store.release_unreferenced_blob(prepared.sha256)
+    if registered:
+        try:
+            with store.transaction():
+                store.conn.execute("UPDATE import_requests SET state='failed', result_json=? WHERE request_id=? AND state='pending'", (json.dumps(_safe_failure(error), ensure_ascii=False), request_id))
+        except Exception:
+            record_exception('import.receipt_update_failed', data_home=store.home, request_id=request_id)
+
+
+def _request_fingerprint(source, folder_ids, parts, note, tags, preserve_existing_article):
+    fingerprint_fields = {'path': str(source), 'folders': folder_ids, 'parts': parts.__dict__, 'note': note, 'tags': tags}
+    if preserve_existing_article:
+        fingerprint_fields['preserveExistingArticle'] = True
+    return hashlib.sha256(json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts: StructuredFileName,
                 note: str, tags, request_id: str | None = None, *, details: dict | None = None,
                 preserve_existing_article: bool = False) -> dict[str, Any]:
@@ -136,10 +240,7 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
     tags = normalize_tag_names(tags)
     # Curated naming errors remain field-specific at the API boundary.
     build_structured_file_name(parts)
-    fingerprint_fields = {'path': str(source), 'folders': folder_ids, 'parts': parts.__dict__, 'note': note, 'tags': tags}
-    if preserve_existing_article:
-        fingerprint_fields['preserveExistingArticle'] = True
-    fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    fingerprint = _request_fingerprint(source, folder_ids, parts, note, tags, preserve_existing_article)
     key = _key(store, request_id)
     details.update(request_id=request_id, target_folder_ids=folder_ids, target_count=len(folder_ids), stage='validate')
     with _guard:
@@ -150,31 +251,16 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
     prepared = None
     registered = False
     try:
-        row = store.conn.execute('SELECT * FROM import_requests WHERE request_id=?', (request_id,)).fetchone()
-        if row is not None:
-            details['replayed'] = True
-            if row['fingerprint'] != fingerprint:
-                raise ImportProblem('request_conflict', '同一请求标识对应的导入内容不同，请先确认原请求结果。')
-            if row['state'] == 'success':
-                if source.is_file():
-                    if source.is_symlink() or sha256_file(source)[0] != row['content_hash']:
-                        raise ImportProblem('request_conflict', '源文件内容已变化，请先确认原请求结果后重新导入。')
-                details['replayed'] = True
-                return json.loads(row['result_json'])['result']
-            if row['state'] == 'failed':
-                failure = json.loads(row['result_json'])
-                raise ImportProblem(failure['errorType'], failure['message'])
-            # Pending from another owner is never guessed to be a failure here.
-            raise ImportProblem('import_pending', '上次导入结果仍待确认，请查询结果后再操作。')
+        replay = _replay_request(store, source, request_id, fingerprint, details)
+        if replay is not _NO_RECEIPT:
+            return replay
         if not import_extension_allowed(source):
             raise ImportProblem('unsupported_format', '该文件格式不支持，无法导入书库。')
         with store.transaction():
             _check_targets(store, folder_ids)
             store.conn.execute('INSERT INTO import_requests(request_id,fingerprint,owner_pid,state,result_json,created_at) VALUES(?,?,?,\'pending\',?,?)', (request_id, fingerprint, os.getpid(), json.dumps({'session': _SESSION}), utc_now()))
         registered = True
-        if source.is_symlink() or not source.is_file():
-            raise ImportProblem('file_unavailable', '源文件不存在、不可读取或为软链接，请重新选择。')
-        validate_supported_document(source)
+        _validate_import_source(source)
         details['stage'] = 'hash'
         before = source.stat()
         snapshot = (before.st_size, before.st_mtime_ns, before.st_ino)
@@ -195,42 +281,10 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
         )
         with store.transaction():
             _check_targets(store, folder_ids)
-            document_id = store._find_document_by_hash(blob_hash)
-            original_ids = {int(row['id']) for row in store.conn.execute('SELECT id FROM items WHERE document_id=?', (document_id,))} if document_id else set()
-            created = []; existing = []
-            for folder_id in folder_ids:
-                details['target_folder_id'] = folder_id
-                found = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (folder_id, document_id)).fetchone() if document_id else None
-                if found:
-                    (existing if int(found['id']) in original_ids else created).append(int(found['id']))
-                    continue
-                # The first item also applies the existing article-tag rule, within
-                # this same transaction; later targets reuse any auto-created item.
-                if document_id is None or not created:
-                    item_id = store.add_local_file(source, folder_id, parts, note, tags, _prepared=prepared,
-                                                   _preserve_existing_article=preserve_existing_article)
-                    document_id = store.get_item(item_id).document_id
-                else:
-                    item_id = store.mirror_item(created[0], folder_id, parts, note, tags)
-                created.append(item_id)
-            # Even when all selected targets existed, article tagging follows its
-            # existing semantics without replacing their names, notes or tags.
-            auto = []
-            if any(tag.casefold() == 'article' for tag in tags):
-                articles = next((folder for folder in store.folders(1) if folder.name.casefold() == 'articles'), None)
-                if articles is None:
-                    article_folder = store.create_folder(1, 'Articles')
-                else:
-                    article_folder = articles.id
-                previous = store.conn.execute('SELECT id FROM items WHERE folder_id=? AND document_id=? ORDER BY id LIMIT 1', (article_folder, document_id)).fetchone()
-                if previous:
-                    auto_id = int(previous['id'])
-                    if not preserve_existing_article and not any(tag.casefold() == 'article' for tag in store.get_item(auto_id).tags):
-                        store._replace_item_tags(auto_id, (*store.get_item(auto_id).tags, 'article'))
-                else:
-                    auto_id = store.mirror_item((created + existing)[0], article_folder, parts, note, tags)
-                if article_folder not in folder_ids:
-                    auto.append({'itemId': auto_id, 'folderId': article_folder, 'folderPath': store.folder_path(article_folder), 'created': auto_id not in original_ids})
+            document_id, original_ids, created, existing = _write_targets(
+                store, source, folder_ids, parts, note, tags, prepared, blob_hash, details, preserve_existing_article)
+            auto = _write_automatic_article(
+                store, folder_ids, parts, note, tags, document_id, original_ids, created, existing, preserve_existing_article)
             # Include the requested order, including items automatically created in
             # Articles by the first write, but distinguish pre-existing items.
             entries = []
@@ -247,21 +301,10 @@ def import_file(store: LibraryStore, source: Path, folder_ids: list[int], parts:
     except Exception as error:
         # If COMMIT succeeded but the acknowledgement failed, the durable receipt
         # is authoritative. Never turn that success into a retryable failure.
-        row = store.conn.execute('SELECT state,result_json FROM import_requests WHERE request_id=?', (request_id,)).fetchone()
-        if registered and row is not None and row['state'] == 'success':
-            return json.loads(row['result_json'])['result']
-        if prepared is not None:
-            try:
-                prepared.temp_path.unlink(missing_ok=True)
-            except OSError:
-                record_exception('import.cleanup_failed', data_home=store.home, request_id=request_id)
-            store.release_unreferenced_blob(prepared.sha256)
-        if registered:
-            try:
-                with store.transaction():
-                    store.conn.execute("UPDATE import_requests SET state='failed', result_json=? WHERE request_id=? AND state='pending'", (json.dumps(_safe_failure(error), ensure_ascii=False), request_id))
-            except Exception:
-                record_exception('import.receipt_update_failed', data_home=store.home, request_id=request_id)
+        committed = _committed_result_after_error(store, registered, request_id)
+        if committed is not _NO_RECEIPT:
+            return committed
+        _cleanup_failed_import(store, prepared, registered, request_id, error)
         if isinstance(error, sqlite3.OperationalError) and ('locked' in str(error) or 'busy' in str(error)):
             raise ImportProblem('library_busy', '书库繁忙，本次未新增镜像，请稍后重试。') from error
         raise

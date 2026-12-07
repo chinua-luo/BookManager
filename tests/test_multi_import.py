@@ -227,6 +227,40 @@ class MultiImportTests(unittest.TestCase):
         self.assertEqual(self.counts(), [3, 1, 1])
         self.store.conn = connection
 
+    def test_pending_is_committed_before_preparation_and_late_source_change_rolls_back(self):
+        original = self.store.prepare_blob
+        def prepare(path):
+            self.assertFalse(self.store.conn.in_transaction)
+            self.assertEqual(self.store.conn.execute("SELECT state FROM import_requests WHERE request_id='boundary'").fetchone()[0], 'pending')
+            return original(path)
+        original_mirror = self.store.mirror_item
+        def mirror(*args, **kwargs):
+            result = original_mirror(*args, **kwargs)
+            self.source.write_text('changed after first source check')
+            return result
+        with mock.patch.object(self.store, 'prepare_blob', side_effect=prepare), mock.patch.object(self.store, 'mirror_item', side_effect=mirror):
+            with self.assertRaises(ImportProblem) as raised:
+                self.run_import([self.a, self.b], 'boundary', tags=['article'])
+        self.assertEqual(raised.exception.import_error_type, 'source_changed')
+        self.assertEqual(self.counts(), [0, 0, 0])
+        self.assertNotIn('Articles', [folder.name for folder in self.store.folders(1)])
+        self.assertEqual(import_status(self.store, 'boundary')['state'], 'failed')
+
+    def test_replay_details_and_conflict_precede_source_validation(self):
+        details = {}
+        first = import_file(self.store, self.source, [self.a, self.a], self.parts, 'note', ['tag'], 'replay-details', details=details)
+        self.assertEqual(details['stage'], 'complete')
+        self.assertEqual(details['target_folder_ids'], [self.a])
+        self.source.unlink()
+        replay_details = {}
+        self.assertEqual(import_file(self.store, self.source, [self.a, self.a], self.parts, 'note', ['tag'], 'replay-details', details=replay_details), first)
+        self.assertEqual(replay_details, {'request_id': 'replay-details', 'target_folder_ids': [self.a], 'target_count': 1, 'stage': 'validate', 'replayed': True})
+        conflict_details = {}
+        with self.assertRaises(ImportProblem) as raised:
+            import_file(self.store, self.source, [self.a], self.parts, 'changed', ['tag'], 'replay-details', details=conflict_details)
+        self.assertEqual(raised.exception.import_error_type, 'request_conflict')
+        self.assertEqual(conflict_details, replay_details)
+
     def test_schema_upgrade_preserves_existing_library(self):
         self.run_import([self.a], 'old-import')
         item = self.store.list_items(self.a)[0]
@@ -312,6 +346,15 @@ class MultiImportTests(unittest.TestCase):
         finally:
             other.rollback(); other.close()
         self.assertEqual(self.counts(), [0, 0, 0])
+
+    def test_release_failure_replaces_original_error_before_failed_receipt_update(self):
+        with (mock.patch.object(self.store, 'mirror_item', side_effect=RuntimeError('original')),
+              mock.patch.object(self.store, 'release_unreferenced_blob', side_effect=OSError('release failed'))):
+            with self.assertRaisesRegex(OSError, 'release failed'):
+                self.run_import(request='release-failure')
+        row = self.store.conn.execute("SELECT state FROM import_requests WHERE request_id='release-failure'").fetchone()
+        self.assertEqual(row['state'], 'pending')
+        self.assertEqual(self.counts()[:2], [0, 0])
 
     def test_cleanup_failure_keeps_original_error_and_records_diagnostic(self):
         with mock.patch.object(self.store, 'mirror_item', side_effect=RuntimeError('original failure')), mock.patch('pathlib.Path.unlink', side_effect=PermissionError('cleanup denied')), mock.patch('bookmanager.store.record_exception') as log:
