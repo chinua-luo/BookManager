@@ -87,7 +87,7 @@ CACHE_POLICY_NAMES = tuple(CACHE_POLICIES)
 OPEN_CACHE_MANIFEST = ".bookmanager-open.json"
 # Bump when the base schema or a data migration changes; existing libraries are
 # upgraded once instead of re-scanning every item on each request.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SQLITE_BUSY_TIMEOUT_MS = 5000
 MIGRATION_STAGING_PREFIX = ".bookmanager-migration-"
 CLEAN_SHUTDOWN_MARKER = ".bookmanager-clean-shutdown"
@@ -794,6 +794,27 @@ class LibraryStore:
         self._apply_schema_v5()
         with self.transaction():
             self.conn.execute("DELETE FROM undo_state WHERE after_json != 'delta-v1'")
+
+    def _apply_schema_v7(self) -> None:
+        # Rename existing Chinese entries once, under the same write lock as
+        # the version update, so other connections cannot repeat a stale scan.
+        with self.transaction():
+            if int(self.conn.execute("PRAGMA user_version").fetchone()[0]) >= 7:
+                return
+            rows = self.conn.execute("SELECT id, display_name, name_data FROM items").fetchall()
+            for row in rows:
+                try:
+                    data = json.loads(row["name_data"])
+                    if not isinstance(data, dict) or data.get("edition_language") != "中文":
+                        continue
+                    parts = _name_parts_from_json(row["name_data"])
+                    name = build_structured_file_name(parts)
+                except (TypeError, ValueError):
+                    # An invalid record is safer left untouched than guessed.
+                    continue
+                if name != row["display_name"]:
+                    self.conn.execute("UPDATE items SET display_name = ? WHERE id = ?", (name, row["id"]))
+            self.conn.execute("PRAGMA user_version = 7")
 
     _UNDO_TABLES = ("folders", "items", "tags", "item_tags")
     _UNDO_KEYS = {"folders": ("id",), "items": ("id",), "tags": ("id",),

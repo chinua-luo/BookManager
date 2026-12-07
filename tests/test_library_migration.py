@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bookmanager.naming import build_structured_file_name
+from bookmanager.naming import StructuredFileName, build_structured_file_name
 from bookmanager.store import (
     MIGRATION_COMPLETE_MARKER,
     MIGRATION_STAGING_PREFIX,
@@ -39,6 +39,70 @@ class LibraryMigrationTests(unittest.TestCase):
         finally:
             store.close()
         return item
+
+    def test_chinese_display_names_upgrade_once_preserving_records(self):
+        home = self.root / 'chinese-names'
+        store = LibraryStore(home)
+        source = self.root / 'source.txt'
+        source.write_text('content', encoding='utf-8')
+        parts = StructuredFileName('ABC', '001', '主标题', '副标题', '2', '作者', '.txt', '中文')
+        chinese = store.add_local_file(source, 1, name_parts=parts, note='保留备注', tags=['标签'])
+        folder = store.create_folder(1, '镜像')
+        mirror = store.mirror_item(chinese, folder)
+        english = store.add_local_file(source, 1)
+        with store.conn:
+            store.conn.execute("UPDATE items SET display_name = ? WHERE id IN (?, ?)", ('ABC001 主标题 - 副标题 - 第二版 _ 作者.txt', chinese, mirror))
+            store.conn.execute('PRAGMA user_version = 6')
+        before = [store.get_item(i) for i in (chinese, mirror, english)]
+        store.close()
+
+        store = LibraryStore(home)
+        try:
+            after = [store.get_item(i) for i in (chinese, mirror, english)]
+            for old, new in zip(before[:2], after[:2]):
+                self.assertEqual(new.display_name, 'ABC001 主标题•副标题•第二版 _ 作者.txt')
+                self.assertEqual((new.id, new.document_id, new.name_parts, new.note, new.tags, new.stored_path),
+                                 (old.id, old.document_id, old.name_parts, old.note, old.tags, old.stored_path))
+                self.assertEqual(new.stored_path.read_text(), 'content')
+            self.assertEqual(after[2], before[2])
+            self.assertEqual(store.conn.execute('PRAGMA user_version').fetchone()[0], 7)
+        finally:
+            store.close()
+        store = LibraryStore(home)
+        try:
+            self.assertEqual(store.get_item(chinese).display_name, after[0].display_name)
+        finally:
+            store.close()
+
+    def test_chinese_display_name_migration_rolls_back_on_error(self):
+        home = self.root / 'failed-name-migration'
+        store = LibraryStore(home)
+        source = self.root / 'source.txt'
+        source.write_text('content', encoding='utf-8')
+        parts = StructuredFileName('', '', '标题', '副题', '1', '', '.txt', '中文')
+        first = store.add_local_file(source, 1, name_parts=parts)
+        second = store.add_local_file(source, 1, name_parts=parts)
+        with store.conn:
+            store.conn.execute("UPDATE items SET display_name = '标题 - 副题.txt'")
+            store.conn.execute(f"CREATE TRIGGER fail_name_upgrade BEFORE UPDATE OF display_name ON items WHEN OLD.id = {second} BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END")
+            store.conn.execute('PRAGMA user_version = 6')
+        store.close()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'injected migration failure'):
+            LibraryStore(home)
+        connection = sqlite3.connect(home / 'library.db')
+        try:
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(connection.execute('SELECT display_name FROM items ORDER BY id').fetchall(), [('标题 - 副题.txt',), ('标题 - 副题.txt',)])
+            connection.execute('DROP TRIGGER fail_name_upgrade')
+            connection.commit()
+        finally:
+            connection.close()
+        store = LibraryStore(home)
+        try:
+            self.assertEqual(store.get_item(first).display_name, '标题•副题.txt')
+            self.assertEqual(store.get_item(second).display_name, '标题•副题.txt')
+        finally:
+            store.close()
 
     def staging_paths(self):
         return [path for path in self.root.iterdir() if path.name.startswith(MIGRATION_STAGING_PREFIX)]
