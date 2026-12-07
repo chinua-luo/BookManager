@@ -4,7 +4,9 @@ import unittest
 import urllib.parse
 from unittest import mock
 
-from bookmanager.bridge import BridgeRequestHandler
+from pathlib import Path
+
+from bookmanager.bridge import BridgeRequestHandler, BridgeServer
 from bookmanager.store import LibraryStore
 import tempfile
 
@@ -17,6 +19,55 @@ class UndoBridgeTests(unittest.TestCase):
         handler._send_json = mock.Mock()
         handler._authorized = mock.Mock(return_value=True)
         return handler
+
+    def test_server_restart_clears_undo_but_not_library_data(self):
+        with tempfile.TemporaryDirectory() as home:
+            server = BridgeServer(("127.0.0.1", 0), Path(home), "x" * 32, Path(home))
+            try:
+                self.assertTrue(server.wait_for_startup_cleanup(10))
+                store = server.open_store()
+                try:
+                    folder = store.create_folder(1, "kept")
+                    previous = store.undo_status()
+                    self.assertTrue(previous["operation_id"])
+                finally:
+                    store.close()
+                # Request connections must not clear the current session.
+                store = server.open_store()
+                try:
+                    self.assertEqual(store.undo_status(), previous)
+                finally:
+                    store.close()
+            finally:
+                server.server_close()
+            server = BridgeServer(("127.0.0.1", 0), Path(home), "x" * 32, Path(home))
+            try:
+                self.assertTrue(server.wait_for_startup_cleanup(10))
+                store = server.open_store()
+                try:
+                    self.assertIsNone(store.undo_status()["operation_id"])
+                    self.assertEqual(store.get_folder(folder).name, "kept")
+                    with self.assertRaises(ValueError):
+                        store.undo(previous["library_id"], previous["operation_id"])
+                    store.create_folder(1, "new session")
+                    self.assertTrue(store.undo_status()["operation_id"])
+                finally:
+                    store.close()
+            finally:
+                server.server_close()
+
+    def test_shutdown_clears_undo_without_reverting_data(self):
+        with tempfile.TemporaryDirectory() as home:
+            store = LibraryStore(home)
+            folder = store.create_folder(1, "kept")
+            handler = self.handler(store)
+            handler._handle_api(urllib.parse.urlparse("/api/shutdown"))
+            store = LibraryStore(home, run_maintenance=False)
+            try:
+                self.assertIsNone(store.undo_status()["operation_id"])
+                self.assertEqual(store.get_folder(folder).name, "kept")
+            finally:
+                store.close()
 
     def test_status_and_undo_delegate_and_close(self):
         store = mock.Mock()

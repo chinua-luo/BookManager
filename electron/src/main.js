@@ -17,6 +17,7 @@ import { normalizeProgress, PROGRESS_POLL_INTERVAL_MS, progressText, shouldStopP
 import { isNavigationKey, nextRowIndex } from './selection.js'
 import { dialogKeyAction, focusTrapTarget, isContextMenuKey } from './dialog-keyboard.js'
 import { createUndoController } from './undo-controller.js'
+import { renderUndo } from './undo-view.js'
 import { importErrorLines } from '../import-details.mjs'
 import { acceleratorFromKeyboardEvent, shortcutAction } from './shortcut-capture.js'
 import { createPreviewResourceManager, waitForLayout } from './preview-lifecycle.js'
@@ -36,9 +37,7 @@ const undoController = createUndoController({
   library: () => libraryId,
   refreshView: () => refresh(),
   changed: state => {
-    undoButton.disabled = !state.available
-    undoButton.textContent = state.busy ? '正在撤销…' : state.summary ? `撤销：${state.summary}` : '撤销'
-    undoButton.title = state.summary ? `撤销：${state.summary}` : '暂无可撤销的操作'
+    renderUndo(undoButton, $('#undo-detail'), state)
   },
 })
 const workspace = $('.workspace'); const workspaceSplitter = $('#workspace-splitter')

@@ -245,6 +245,9 @@ class BridgeServer(ThreadingHTTPServer):
             initial_store = self.open_store(run_maintenance=True)
             try:
                 self.library_home = initial_store.home
+                # Undo belongs to this application session, even after an unclean exit.
+                with initial_store.transaction():
+                    initial_store.conn.execute("DELETE FROM undo_state")
             finally:
                 initial_store.close()
         except Exception:
@@ -600,6 +603,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                         cleanup()
                     except Exception as exc:
                         record_exception('cache.exit_cleanup_failed', exc)
+                with store.transaction():
+                    store.conn.execute("DELETE FROM undo_state")
                 try:
                     store.mark_clean_shutdown()
                 except OSError as exc:
