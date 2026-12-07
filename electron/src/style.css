@@ -27,6 +27,7 @@ body { margin: 0; overflow: hidden; }
 .content-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 h1, h2 { margin: 0; font-weight: 600; }
 h1 { font-size: 16px; min-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filename-separator { padding-inline: 0.12em; }
 .preview-title-track { display: inline-block; min-width: max-content; white-space: pre; }
 .preview-title-track.marquee { animation: preview-title-marquee var(--marquee-duration) linear infinite; }
 @keyframes preview-title-marquee { from { transform: translateX(0); } to { transform: translateX(calc(-1 * var(--marquee-shift))); } }

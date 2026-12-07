@@ -83,8 +83,8 @@ test('production name dialog stays open with inputs intact and accepts a correct
   const modal = (_title, content, config) => { form = content; options = config; return { panel: {} } }
   const start = renderer.indexOf('async function nameDialog(')
   const end = renderer.indexOf('\nasync function showItem(', start)
-  const create = new Function('window', 'document', 'Option', 'modal', 'element', 'submitNameForm', 'nameDisplay', `return (${renderer.slice(start, end)})`)
-  const nameDialog = create(window, document, class { constructor(text) { this.text = text } }, modal, element, submitNameForm, () => 'Book')
+  const create = new Function('window', 'document', 'Option', 'modal', 'element', 'submitNameForm', 'nameDisplay', 'renderFilename', `return (${renderer.slice(start, end)})`)
+  const nameDialog = create(window, document, class { constructor(text) { this.text = text } }, modal, element, submitNameForm, () => 'Book', (node, text) => { node.textContent = text })
   const result = nameDialog('重命名文件', { nameParts: { mainTitle: 'Book', subtitle: 'One - Two' }, note: 'keep note', tags: ['tag'] })
   const inputs = form.children.filter(node => node.tag === 'label' && node.children[0]?.tag === 'input').map(node => node.children[0])
   const subtitle = inputs[3]

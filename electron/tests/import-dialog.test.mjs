@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { folderTargets, MAX_IMPORT_TARGETS } from '../src/folder-targets.js'
 import { createImportController } from '../src/import-controller.js'
 import { submitNameForm } from '../src/name-validation.js'
+import { renderFilename } from '../src/filename-display.js'
 import { businessError, notificationFromError } from '../user-errors.mjs'
 import { assertAllowedBridgeRequest } from '../ipc-policy.mjs'
 
@@ -28,7 +29,7 @@ function harness({ fail = null, metadataResult = { extracted: false }, metadataP
     async click() { if (!this.disabled) await this.listeners.get('click')?.({ stopPropagation() {} }) }
     async change(checked) { this.checked = checked; await this.listeners.get('change')?.({}) }
   }
-  const document = { createElement: tag => Object.assign(new Node(), { tag }) }
+  const document = { createElement: tag => Object.assign(new Node(), { tag }), createTextNode: textContent => ({ textContent }) }
   const element = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent })
   const api = {
     tree: async () => ({ folders: currentTree, libraryId: 'library' }),
@@ -56,8 +57,8 @@ function harness({ fail = null, metadataResult = { extracted: false }, metadataP
   const start = renderer.indexOf('async function readImportTree(')
   const end = renderer.indexOf('\nasync function showItem(', start)
   assert.ok(start >= 0 && end > start)
-  const make = new Function('window', 'document', 'Option', 'modal', 'element', 'submitNameForm', 'folderTargets', 'MAX_IMPORT_TARGETS', 'notice', 'ask', 'notificationFromError', 'businessError', `let tree = ${JSON.stringify(folders)}; let selectedFolderId = 2; let libraryId = 'library'; ${renderer.slice(start, end)}; return { nameDialog, chooseImportFolders }`)
-  const functions = make({ bookManager: api }, document, class { constructor(text) { this.text = text } }, modal, element, submitNameForm, folderTargets, MAX_IMPORT_TARGETS, () => {}, async () => { askCount++; return true }, notificationFromError, businessError)
+  const make = new Function('window', 'document', 'Option', 'modal', 'element', 'submitNameForm', 'renderFilename', 'folderTargets', 'MAX_IMPORT_TARGETS', 'notice', 'ask', 'notificationFromError', 'businessError', `let tree = ${JSON.stringify(folders)}; let selectedFolderId = 2; let libraryId = 'library'; ${renderer.slice(start, end)}; return { nameDialog, chooseImportFolders }`)
+  const functions = make({ bookManager: api }, document, class { constructor(text) { this.text = text } }, modal, element, submitNameForm, (node, value, spaced) => renderFilename(node, value, spaced, document), folderTargets, MAX_IMPORT_TARGETS, () => {}, async () => { askCount++; return true }, notificationFromError, businessError)
   return { ...functions, controller, dialogs, sent, saved, focused: () => focused, askCount: () => askCount, setTree: value => { currentTree = value } }
 }
 
@@ -69,6 +70,18 @@ test('filename preview uses the selected language separator', async () => {
   assert.equal(nameDisplay({ ...fields, editionLanguage: '中文' }), 'ABC001 主标题•副标题•第二版 _ 作者.pdf')
   assert.equal(nameDisplay({ ...fields, editionLanguage: '英文' }), 'ABC001 主标题 - 副标题 - 2nd Edition _ 作者.pdf')
   assert.equal(nameDisplay({ ...fields, edition: '1', editionLanguage: '中文' }), 'ABC001 主标题•副标题 _ 作者.pdf')
+})
+
+test('rename preview spaces Chinese bullet visually without modifying submitted name fields', async () => {
+  const h = harness()
+  void h.nameDialog('按规则重命名', { id: 5, nameParts: { mainTitle: '标题', subtitle: '副题', edition: '1', editionLanguage: '中文', extension: '.pdf' }, tags: [] })
+  const form = h.dialogs[0].content
+  const preview = form.children.find(node => node.className === 'name-preview span-2')
+  assert.ok(preview.children.some(node => node.className === 'filename-separator' && node.textContent === '•'))
+  assert.equal(preview.children.map(node => node.textContent).join(''), '标题•副题.pdf')
+  const language = form.querySelectorAll('select')[0]
+  language.value = '英文'; language.listeners.get('change')()
+  assert.equal(preview.textContent, '标题 - 副题.pdf')
 })
 
 test('folder chooser presents one labelled checkbox and complete path per flat row', async () => {

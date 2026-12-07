@@ -8,6 +8,7 @@ import { crawlRequestPayload, recursiveEnabled } from './recursive-crawl.mjs'
 import { createModalManager } from './modal-manager.js'
 import { businessError, notificationFromError, importSummary, crawlSummary } from '../user-errors.mjs'
 import { submitNameForm } from './name-validation.js'
+import { renderFilename } from './filename-display.js'
 import { createImportController, importSummaryText } from './import-controller.js'
 import { folderTargets, MAX_IMPORT_TARGETS } from './folder-targets.js'
 import { exportSuccessMessage } from './folder-export.js'
@@ -135,13 +136,13 @@ function findFolder(id, nodes = tree, parents = []) { for (const folder of nodes
 function currentSort(id) { const found = findFolder(id); for (const node of [...(found?.parents || []), found?.folder].reverse()) if (node && sortModes.has(node.id)) return sortModes.get(node.id); return '标准' }
 function sortedItems(items, folderId) { const series = currentSort(folderId) === '序列'; return [...items].sort((left, right) => { const a = left.nameParts || {}; const b = right.nameParts || {}; if (!series) return (a.mainTitle || left.listName).localeCompare(b.mainTitle || right.listName, 'en', { sensitivity: 'base' }); const ak = [a.seriesAbbr || '', /^\d+$/.test(a.number || '') ? Number(a.number) : Number.MAX_SAFE_INTEGER, a.mainTitle || '']; const bk = [b.seriesAbbr || '', /^\d+$/.test(b.number || '') ? Number(b.number) : Number.MAX_SAFE_INTEGER, b.mainTitle || '']; return ak[0].localeCompare(bk[0]) || ak[1] - bk[1] || ak[2].localeCompare(bk[2]) }) }
 
-function setPreviewTitle(title) {
+function setPreviewTitle(title, spaced = false) {
   previewTitle.replaceChildren()
-  const track = document.createElement('span'); track.className = 'preview-title-track'; track.textContent = title
+  const track = document.createElement('span'); track.className = 'preview-title-track'; renderFilename(track, title, spaced)
   previewTitle.append(track)
   requestAnimationFrame(() => {
     if (track.scrollWidth <= previewTitle.clientWidth) return
-    track.textContent = `${title}     ${title}`
+    renderFilename(track, `${title}     ${title}`, spaced)
     requestAnimationFrame(() => {
       track.style.setProperty('--marquee-shift', `${Math.ceil(track.scrollWidth / 2)}px`)
       track.style.setProperty('--marquee-duration', `${Math.max(10, title.length * 0.28)}s`)
@@ -445,7 +446,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
     const tags = document.createElement('label'); tags.className = 'span-2'; tags.textContent = '标签（以逗号分隔，不加入文件名）'; const tagRow = document.createElement('div'); tagRow.className = 'tag-input-row'; const tagsInput = document.createElement('input'); tagsInput.value = (options.initial?.tags || item?.tags || []).join(', '); const selectTags = document.createElement('button'); selectTags.type = 'button'; selectTags.className = 'dialog-button'; selectTags.textContent = '选择标签'; selectTags.addEventListener('click', () => openTagPicker(tagsInput).catch(error)); tagRow.append(tagsInput, selectTags); tags.append(tagRow); form.append(tags)
     const previewName = document.createElement('div'); previewName.className = 'name-preview span-2'; form.append(previewName)
     function data() { const values = {}; keys.forEach(([, key]) => { values[key] = controls[key].value.trim() }); if (caseSelect.value === '驼峰化') { values.mainTitle = titleCase(values.mainTitle); values.subtitle = titleCase(values.subtitle) }; values.editionLanguage = languageSelect.value; return values }
-    function refreshPreview() { previewName.textContent = nameDisplay(data()) || '待补全：文件名整体不能为空' }
+    function refreshPreview() { const values = data(); renderFilename(previewName, nameDisplay(values) || '待补全：文件名整体不能为空', values.editionLanguage === '中文') }
     refreshPreview()
     if (sourcePath && !options.initial) {
       metadata.textContent = '正在后台分析文件元数据…'
@@ -526,7 +527,7 @@ async function nameDialog(title, item = null, sourcePath = null, options = {}) {
 }
 
 async function showItem(item) {
-  setSelectedItem(item); setPreviewTitle(item.displayName)
+  setSelectedItem(item); setPreviewTitle(item.displayName, item.nameParts?.editionLanguage === '中文')
   try { await previewCoordinator.show(item) } catch (issue) { console.error(issue); previewCoordinator.invalidate(); previewError(item) }
 }
 function selectionObject(row) {
@@ -958,11 +959,11 @@ function searchResults(result) {
   previewCoordinator.invalidate(); setSelectedItem(null); clearContentSelection(); setPreviewTitle(result.kind === 'files' ? '底层文件搜索结果' : result.kind === 'tags' ? '标签搜索结果' : '镜像文件搜索结果')
   const holder = document.createElement('section'); holder.className = 'search-results'; holder.style.cssText = 'height:100%;overflow:auto;padding:10px'
   const list = document.createElement('div'); list.className = 'result-list'
-  const row = entry => { const button = element('button', 'result-row'); button.type = 'button'; button.append(element('span', '', entry.item.displayName), element('small', '', entry.folderPath), element('small', '', size(entry.item.size))); bindFileActivation(button, { preview: () => showItem(entry.item), open: () => openDefault(entry.item), onError: error, delayMs: doubleClickDelayMs }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'file', item: entry.item })); return button }
+  const row = entry => { const button = element('button', 'result-row'); button.type = 'button'; const filename = element('span'); renderFilename(filename, entry.item.displayName, entry.item.nameParts?.editionLanguage === '中文'); button.append(filename, element('small', '', entry.folderPath), element('small', '', size(entry.item.size))); bindFileActivation(button, { preview: () => showItem(entry.item), open: () => openDefault(entry.item), onError: error, delayMs: doubleClickDelayMs }); button.addEventListener('contextmenu', event => openContext(event, { kind: 'file', item: entry.item })); return button }
   const renderUnit = unit => {
     if (unit.kind === 'entry') return row(unit.entries[0])
     const group = document.createElement('details'); group.className = 'search-group'
-    const heading = document.createElement('summary'); heading.className = 'group-row'; heading.textContent = `${unit.entries[0].item.displayName}（${unit.entries.length} 个镜像文件）`
+    const heading = document.createElement('summary'); heading.className = 'group-row'; const groupName = element('span'); renderFilename(groupName, `${unit.entries[0].item.displayName}（${unit.entries.length} 个镜像文件）`, unit.entries[0].item.nameParts?.editionLanguage === '中文'); heading.append(groupName)
     const mirrors = document.createElement('div'); mirrors.className = 'result-list search-group-items'; unit.entries.forEach(entry => mirrors.append(row(entry)))
     group.append(heading, mirrors); return group
   }
