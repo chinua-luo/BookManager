@@ -1,0 +1,10 @@
+{
+  "modules": {
+    "groups": {
+      "electron-shared": [
+        "electron/import-details.mjs",
+        "electron/user-errors.mjs"
+      ]
+    }
+  }
+}
