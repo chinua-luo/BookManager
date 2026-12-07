@@ -224,7 +224,7 @@ def _migration_guard(method):
     @wraps(method)
     def guarded(self, *args, **kwargs):
         server = getattr(self, "server", self)
-        exclusive = urllib.parse.urlparse(getattr(self, "path", "")).path == "/api/settings/data/migrate"
+        exclusive = urllib.parse.urlparse(getattr(self, "path", "")).path in {"/api/settings/data/migrate", "/api/shutdown"}
         with server._migration_gate.hold(exclusive):
             return method(self, *args, **kwargs)
     return guarded
@@ -599,13 +599,41 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/shutdown":
             store = self.server.open_store()
             try:
-                for cleanup in (lambda: store.cleanup_caches("exit"), store.cleanup_unreferenced_blobs):
-                    try:
-                        cleanup()
-                    except Exception as exc:
-                        record_exception('cache.exit_cleanup_failed', exc)
+                started = time.perf_counter()
+                cleanup_error = None
+                summary = {'documents_removed': 0, 'documents_protected': 0, 'reclaimed_bytes': 0}
+                try:
+                    # Never discard unsynchronised or unidentifiable open copies.
+                    store.open_cache_references()
+                    store.sync_open_cache_changes(strict=True)
+                    store.cleanup_caches("exit")
+                    protected_ids, protected_hashes = store.open_cache_references()
+                except Exception as exc:
+                    cleanup_error = exc
+                    record_exception('cache.exit_cleanup_failed', exc, data_home=store.home)
+                # Invalidate undo before attempting any irreversible reclamation.
                 with store.transaction():
                     store.conn.execute("DELETE FROM undo_state")
+                if cleanup_error is None:
+                    try:
+                        summary.update(store.cleanup_unmirrored_documents(protected_ids))
+                        summary['reclaimed_bytes'] = store.cleanup_unreferenced_blobs(protected_hashes, report=summary)
+                        if summary['blobs_failed'] or summary['documents_failed']:
+                            cleanup_error = RuntimeError('部分文档或底层文件未能清理，详情见诊断日志')
+                    except Exception as exc:
+                        cleanup_error = exc
+                        record_exception('store.unmirrored_cleanup_failed', exc, data_home=store.home)
+                else:
+                    record_event('store.unmirrored_cleanup_skipped', data_home=store.home,
+                                 reason='open_cache_unavailable')
+                try:
+                    self.server.operation_logger.write(
+                        event='library.orphan_cleanup', message='退出时清理无镜像文档和无引用底层文件',
+                        result='failure' if cleanup_error else 'success',
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                        error=str(cleanup_error) if cleanup_error else None, details=summary)
+                except Exception as exc:
+                    record_exception('store.unmirrored_cleanup_log_failed', exc, data_home=store.home)
                 try:
                     store.mark_clean_shutdown()
                 except OSError as exc:

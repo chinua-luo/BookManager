@@ -31,7 +31,7 @@ export function createBatchAction({ trusted, generation, gate, post, confirm }) 
       assertTrusted()
       const label = { move: '移动', delete: '删除', mirror: '镜像' }[payload.action]
       const impact = '文件夹 ' + preview.folderCount + ' 个，文件 ' + preview.fileCount + ' 个；文件夹内另有子文件夹 ' + preview.nestedFolderCount + ' 个、文件 ' + preview.nestedFileCount + ' 个。'
-      const warning = payload.action === 'delete' ? '\n仅删除书库文件夹和镜像，不删除底层文件。' + (preview.folderCount ? '包含文件夹的删除无法撤销。' : '可撤销本次删除。') : payload.action === 'mirror' ? '\n可撤销本次镜像。' : '\n可撤销本次移动。'
+      const warning = payload.action === 'delete' ? '\n本次仅删除文件夹和镜像；无镜像且未受缓存保护的底层文件可能在正常退出时永久清理。' + (preview.folderCount ? '包含文件夹的删除无法撤销。' : '可撤销本次删除。') : payload.action === 'mirror' ? '\n可撤销本次镜像。' : '\n可撤销本次移动。'
       const destination = preview.targetName ? '\n目标文件夹：' + preview.targetName : ''
       const names = Array.isArray(preview.names) ? '\n对象：\n' + preview.names.join('\n') + (preview.folderCount + preview.fileCount > preview.names.length ? '\n…其余对象未列出' : '') : ''
       if (!await confirm('批量' + label, impact + names + destination + warning)) return null

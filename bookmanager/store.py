@@ -1230,49 +1230,156 @@ class LibraryStore:
             usage -= reclaimed
         return freed_bytes
 
-    def cleanup_unreferenced_blobs(self) -> int:
-        """Remove Blob records and files that no current document references."""
+    def open_cache_references(self) -> tuple[set[int], set[str]]:
+        """Return protected ids and hashes, failing closed on ambiguous cache entries."""
+        root = self.home / "open_cache"
+        if root.is_symlink():
+            raise ValueError("打开缓存路径无效，跳过无镜像文档清理")
+        if not root.exists():
+            return set(), set()
+        if not root.is_dir():
+            raise ValueError("打开缓存路径无效，跳过无镜像文档清理")
+        ids, hashes = set(), set()
+        for entry in root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                raise ValueError("打开缓存包含未知项目，跳过无镜像文档清理")
+            manifest_path = entry / OPEN_CACHE_MANIFEST
+            try:
+                if manifest_path.is_symlink() or manifest_path.stat().st_size > 65536:
+                    raise ValueError("invalid manifest")
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                document_id = manifest["document_id"]
+                name = manifest["file_name"]
+                source_hash = manifest["source_hash"]
+                cached = entry / name if isinstance(name, str) else None
+                if (type(document_id) is not int or document_id <= 0 or not name
+                        or Path(name).name != name or cached is None
+                        or cached.is_symlink() or not cached.is_file()
+                        or not isinstance(source_hash, str) or re.fullmatch(r"[0-9a-f]{64}", source_hash) is None):
+                    raise ValueError("invalid manifest")
+                ids.add(document_id)
+                hashes.add(source_hash)
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                raise ValueError("打开缓存记录不完整，跳过无镜像文档清理") from exc
+        return ids, hashes
+
+    def cleanup_unmirrored_documents(self, protected_document_ids: set[int]) -> dict:
+        """Remove mirrorless documents only after session undo has been invalidated.
+
+        Blob reclamation is a separate step; a failed file removal leaves an
+        unreferenced blob record for a later retry. No referenced Blob is removed.
+        """
+        if not isinstance(protected_document_ids, set) or any(type(value) is not int or value <= 0 for value in protected_document_ids):
+            raise ValueError("无效的缓存文档保护列表")
         with self.transaction():
-            rows = self.conn.execute(
-                """
-                SELECT b.sha256, b.size, b.stored_path
-                FROM blobs AS b
-                LEFT JOIN documents AS d ON d.current_hash = b.sha256
-                WHERE d.id IS NULL
-                """
-            ).fetchall()
-
-            reclaimed_bytes = 0
+            if self.conn.execute("SELECT 1 FROM undo_state LIMIT 1").fetchone():
+                raise ValueError("仍有撤销记录，不能清理无镜像文档")
+            rows = self.conn.execute("""
+                SELECT d.id, d.current_hash, b.stored_path FROM documents AS d
+                LEFT JOIN blobs AS b ON b.sha256 = d.current_hash
+                WHERE NOT EXISTS (SELECT 1 FROM items AS i WHERE i.document_id = d.id)
+                ORDER BY d.id
+            """).fetchall()
+            removed = []
+            protected = 0
+            failed = 0
             for row in rows:
-                blob_hash = str(row["sha256"])
-                try:
-                    stored_path = managed_blob_path(self.blob_dir, row["stored_path"], blob_hash)
-                except ValueError:
+                document_id = int(row['id'])
+                if document_id in protected_document_ids:
+                    protected += 1
                     continue
                 try:
-                    stored_path.unlink()
-                except FileNotFoundError:
-                    record_event('store.blob_already_missing', data_home=self.home)
-                    pass
-                except OSError:
-                    # Keep the database entry if its file cannot be removed.
-                    record_exception('store.blob_unlink_failed', data_home=self.home)
+                    if row['stored_path'] is None:
+                        raise ValueError('缺少底层文件记录')
+                    blob = managed_blob_path(self.blob_dir, row['stored_path'], str(row['current_hash']))
+                    if not blob.is_file():
+                        raise ValueError('底层文件不存在')
+                except (ValueError, OSError) as exc:
+                    failed += 1
+                    record_exception('store.unmirrored_document_preserved', exc, data_home=self.home,
+                                     document_id=document_id, sha256=str(row['current_hash']))
                     continue
-
-                with self.transaction():
-                    deleted = self.conn.execute(
-                        """
-                        DELETE FROM blobs
-                        WHERE sha256 = ?
-                          AND NOT EXISTS (
-                              SELECT 1 FROM documents WHERE current_hash = ?
-                          )
-                        """,
-                        (blob_hash, blob_hash),
-                    ).rowcount
+                deleted = self.conn.execute("""
+                    DELETE FROM documents WHERE id = ?
+                    AND NOT EXISTS (SELECT 1 FROM items WHERE document_id = ?)
+                """, (document_id, document_id)).rowcount
                 if deleted:
-                    reclaimed_bytes += int(row["size"])
-            return reclaimed_bytes
+                    removed.append((document_id, str(row['current_hash'])))
+        for document_id, blob_hash in removed:
+            record_event('store.unmirrored_document_removed', data_home=self.home,
+                         document_id=document_id, sha256=blob_hash)
+        return {'documents_removed': len(removed), 'documents_protected': protected, 'documents_failed': failed}
+
+    def cleanup_unreferenced_blobs(self, protected_hashes: set[str] | None = None, *, report: dict | None = None) -> int:
+        """Reclaim unreferenced blobs with per-file rollback on database failure."""
+        if self.conn.in_transaction:
+            raise ValueError("底层文件清理不能嵌套在事务中")
+        protected = protected_hashes or set()
+        rows = self.conn.execute("""
+            SELECT b.sha256 FROM blobs AS b
+            WHERE NOT EXISTS (SELECT 1 FROM documents AS d WHERE d.current_hash = b.sha256)
+        """).fetchall()
+        reclaimed_bytes = 0
+        counts = {'blobs_removed': 0, 'blobs_protected': 0, 'blobs_failed': 0}
+        if report is not None:
+            report.update(counts)
+            counts = report
+        for candidate in rows:
+            blob_hash = str(candidate['sha256'])
+            if blob_hash in protected:
+                counts['blobs_protected'] += 1
+                continue
+            original = temporary = None
+            missing = False
+            size = 0
+            try:
+                with self.transaction():
+                    row = self.conn.execute("""
+                        SELECT b.size, b.stored_path FROM blobs AS b WHERE b.sha256 = ?
+                        AND NOT EXISTS (SELECT 1 FROM documents WHERE current_hash = b.sha256)
+                    """, (blob_hash,)).fetchone()
+                    if row is None:
+                        continue
+                    size = int(row['size'])
+                    try:
+                        original = managed_blob_path(self.blob_dir, row['stored_path'], blob_hash)
+                    except ValueError as exc:
+                        record_exception('store.blob_cleanup_invalid_path', exc, data_home=self.home, sha256=blob_hash)
+                        counts['blobs_failed'] += 1
+                        continue
+                    temporary = original.with_name(f".bookmanager-tmp-{uuid.uuid4().hex}")
+                    try:
+                        original.rename(temporary)
+                    except FileNotFoundError:
+                        missing = True
+                        temporary = None
+                    except OSError as exc:
+                        record_exception('store.blob_cleanup_rename_failed', exc, data_home=self.home, sha256=blob_hash)
+                        counts['blobs_failed'] += 1
+                        temporary = None
+                        continue
+                    self.conn.execute("DELETE FROM blobs WHERE sha256 = ?", (blob_hash,))
+            except BaseException:
+                if temporary is not None:
+                    try:
+                        temporary.rename(original)
+                    except OSError as exc:
+                        record_exception('store.blob_restore_failed', exc, data_home=self.home, sha256=blob_hash)
+                raise
+            if missing:
+                record_event('store.blob_already_missing', data_home=self.home, sha256=blob_hash)
+            elif temporary is not None:
+                try:
+                    temporary.unlink()
+                    reclaimed_bytes += size
+                except OSError as exc:
+                    record_exception('store.blob_unlink_failed', exc, data_home=self.home, sha256=blob_hash)
+                    counts['blobs_failed'] += 1
+                    continue
+            counts['blobs_removed'] += 1
+            record_event('store.unreferenced_blob_removed', data_home=self.home,
+                         sha256=blob_hash, reclaimed_bytes=0 if missing else size, missing=missing)
+        return reclaimed_bytes
 
     def _all_cache_entries(self) -> list[tuple[Path, float, int]]:
         return self._cache_entries("open_cache") + self._cache_entries("render_cache")

@@ -40,6 +40,15 @@ test('batch confirmation copies payload and blocks generic endpoint access', asy
   assert.equal(allowedBridgePath('POST', '/api/internal/batch/execute'), false)
 })
 
+test('batch deletion warns about later permanent orphan cleanup', async () => {
+  let message = ''
+  const invoke = createBatchAction({ trusted: () => true, generation: () => 1, gate: createMutationGate(),
+    post: async () => ({ fingerprint: 'abc', folderCount: 0, fileCount: 1, nestedFolderCount: 0, nestedFileCount: 0 }),
+    confirm: async (_title, text) => { message = text; return false } })
+  await invoke({}, { action: 'delete', library_id: 'l', objects: [{ kind: 'file', id: 1 }], target_id: null })
+  assert.match(message, /正常退出时永久清理/)
+})
+
 test('batch mirror confirmation states that it is undoable', async () => {
   let message = ''
   const invoke = createBatchAction({ trusted: () => true, generation: () => 1, gate: createMutationGate(),

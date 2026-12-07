@@ -148,13 +148,22 @@ class MultiImportTests(unittest.TestCase):
     def test_blob_cleanup_holds_writer_lock_before_touching_files(self):
         digest, size = sha256_file(self.source)
         self.store._ensure_blob(self.source, digest, size, 'text/plain', '.txt')
-        original = Path.unlink
+        original_rename, original_unlink = Path.rename, Path.unlink
         store = self.store
-        def checked_unlink(path, *args, **kwargs):
+        seen = []
+        def checked_rename(path, target):
             self.assertTrue(store.conn.in_transaction)
-            return original(path, *args, **kwargs)
-        with mock.patch('pathlib.Path.unlink', checked_unlink):
+            seen.append('rename')
+            return original_rename(path, target)
+        def checked_unlink(path, *args, **kwargs):
+            self.assertTrue(path.name.startswith('.bookmanager-tmp-'))
+            self.assertFalse(store.conn.in_transaction)
+            self.assertIsNone(store.conn.execute('SELECT 1 FROM blobs WHERE sha256=?', (digest,)).fetchone())
+            seen.append('unlink')
+            return original_unlink(path, *args, **kwargs)
+        with mock.patch('pathlib.Path.rename', checked_rename), mock.patch('pathlib.Path.unlink', checked_unlink):
             self.assertEqual(self.store.cleanup_unreferenced_blobs(), size)
+        self.assertEqual(seen, ['rename', 'unlink'])
         self.assertEqual(self.counts(), [0, 0, 0])
 
     def test_missing_target_unreadable_source_and_source_changes(self):

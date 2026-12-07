@@ -1,7 +1,7 @@
 // Sensitive operations are constructed and confirmed in the main process.
 const DEFINITIONS = {
-  'delete-folder': { endpoint: id => `/api/folders/${id}/delete`, title: '删除文件夹', message: '删除此文件夹及子文件夹中的镜像？底层文件不会删除。' },
-  'delete-item': { endpoint: id => `/api/items/${id}/delete`, title: '删除镜像', message: '删除此镜像？底层文件不会删除。' },
+  'delete-folder': { endpoint: id => `/api/folders/${id}/delete`, title: '删除文件夹', message: '删除此文件夹及子文件夹中的镜像？无镜像且未受缓存保护的底层文件可能在正常退出时永久清理。' },
+  'delete-item': { endpoint: id => `/api/items/${id}/delete`, title: '删除镜像', message: '删除此镜像？若这是最后一个镜像，未受缓存保护的底层文件可能在正常退出时永久清理。' },
   'delete-underlying': { endpoint: id => `/api/items/${id}/delete-underlying`, title: '永久删除底层文件', message: '永久删除底层文件及其所有镜像？此操作无法撤回。' },
   'replace': { endpoint: id => `/api/documents/${id}/replace`, title: '替换底层文件', message: '替换后所有镜像都会显示新内容。继续吗？', select: 'file', key: 'path' },
   'export': { endpoint: id => `/api/folders/${id}/export`, title: '导出文件夹', message: '导出书库当前已保存的版本？', select: 'folder', key: 'targetPath' },

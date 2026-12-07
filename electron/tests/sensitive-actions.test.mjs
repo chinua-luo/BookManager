@@ -46,6 +46,16 @@ test('confirmation names and locations come from the authenticated backend', asy
   assert.ok(prompt.includes('\n'))
 })
 
+test('single-item and folder deletion warn about exit cleanup', async () => {
+  const messages = []
+  const service = createSensitiveActions({ trusted: () => true,
+    read: async () => ({ name: 'Book', folderPath: 'Library', mirrorCount: 1, folderCount: 0, itemCount: 1 }),
+    confirm: async (_title, text) => { messages.push(text); return false }, post: async () => {} })
+  await service({}, 'delete-item', 1)
+  await service({}, 'delete-folder', 2)
+  for (const text of messages) assert.match(text, /正常退出时永久清理/)
+})
+
 test('rejects other frames, origins, unknown actions and bad identifiers before posting', async () => {
   const f = fixture()
   await assert.rejects(f.service({ ...f.event, senderFrame: { url: f.frame.url } }, 'delete-item', 2))
