@@ -1,0 +1,266 @@
+Spec: BookManager 多设备就绪基础改造
+
+概述
+
+为 BookManager 预埋三颗"架构钉子"，使未来接入 NAS / 多设备 / 远程存储时，前端和大部分业务逻辑无需改动。当前单机模式行为不变。
+
+核心原则：
+• 不改现有数据库表结构
+
+• 不改渲染进程网络行为（继续走 IPC → 主进程代理）
+
+• 不新增 UI 页面
+
+• 所有改动对现有功能零感知
+
+Task 1: Device Identity（设备标识）
+
+背景
+
+未来多设备同步、NAS 多客户端识别、去重冲突解决都需要一个稳定的设备 ID。当前项目没有这个概念，启动时不生成任何标识。
+
+目标
+
+首次启动时生成 UUID v4，持久化到数据目录下的 .device-id 文件中。全进程可读，不暴露给渲染进程。
+
+涉及文件
+
+• electron/main.mjs — 新增 getDeviceId() 函数，在 app.whenReady() 早期调用
+
+• Python 后端 startup.py — 可选：在 stdout ready JSON 中附带 device_id 字段
+
+实现要点
+
+• 读取路径：复用项目现有的 BookManagerData/ 或等效数据目录定位逻辑
+
+• 文件不存在时生成 UUID v4 并写入
+
+• 文件已存在时直接读取内容作为 device_id
+
+• 写入后设置文件权限为仅当前用户可读写（macOS/Linux）
+
+• 主进程全局缓存，避免重复读文件
+
+验收标准
+
+• 首次启动后数据目录内生成 .device-id 文件，内容为合法 UUID
+
+• 二次启动读取同一 UUID，不重新生成
+
+• 删除该文件后重启自动生成新 UUID
+
+• 现有功能不受影响
+
+• 全局搜索确认 device_id 未被暴露给渲染进程
+
+不做
+
+• 不暴露 device_id 给渲染进程
+
+• 不做设备命名或用户可见的设备管理
+
+• 不写入数据库
+
+Task 2: Backend Base Resolver（后端地址解析器）
+
+背景
+
+当前 bridgeUrl 直接硬编码为 http://127.0.0.1:{动态端口}。未来 NAS 模式下需切换为 http://192.168.x.x:3000。渲染进程通过 IPC 发请求、主进程代发 HTTP——因此只需在主进程内部切换地址来源。
+
+目标
+
+将 bridgeUrl 的直接使用替换为 resolveBackendBase() 函数。该函数根据运行模式返回不同地址，当前永远返回本地动态端口地址。
+
+涉及文件
+
+• electron/main.mjs — 新增 resolveBackendBase() 函数，修改所有 api-request / api-upload IPC handler 中的地址拼接逻辑
+
+• electron-store 配置 — 新增 mode（默认 "local"）和 nasBaseUrl（默认 null）两个字段
+
+实现要点
+
+• 新增 resolveBackendBase() 函数：读取 store 中的 mode，若为 local 返回 bridgeUrl（由现有 stdout JSON 解析流程赋值），若为 nas 返回配置的 nasBaseUrl
+
+• 全局搜索 bridgeUrl 的所有使用位置，统一改为调用 resolveBackendBase()
+
+• stdout 解析 ready 事件处保持不变，继续赋值 bridgeUrl
+
+• 使用 electron-store 的 defaults 确保 mode 默认为 "local"
+
+验收标准
+
+• 所有主进程代发 HTTP 的地方改用 resolveBackendBase()
+
+• 单机模式下行为与改造前完全一致
+
+• 全局搜索确认无残留直接拼接 bridgeUrl 的代码
+
+• store 中 mode 为 local 时走本地地址
+
+不做
+
+• 不实现 NAS 模式切换 UI
+
+• 不新增 set-mode IPC handler（预留接口签名即可）
+
+• 不修改渲染进程代码
+
+Task 3: public_view() 行过滤器（后端响应净化）
+
+背景
+
+Python 后端查询数据库后，部分接口直接返回整行 dict（如 sqlite3.Row 转 dict）。这些行可能包含内部字段：real_path、cache_dir、内部 ID 等。项目说明已声明"Electron 只通过 document_id 请求文件，不暴露真实数据目录"——但这是约定而非机制，代码层面没有强制。
+
+目标
+
+为所有返回给渲染进程的 API 响应增加 public_view() 过滤层，显式声明哪些字段允许外出，防止内部路径或内部字段泄漏。
+
+涉及文件
+
+• bookmanager/api/public_view.py — 新建，实现白名单过滤
+
+• 各 API handler 文件 — 在构造响应前调用 public_view() 或 public_view_list()
+
+• 统一响应构造器（如已有 make_response()）— 在其中集成自动过滤
+
+实现要点
+
+• 定义白名单字典，每张表列出允许暴露给前端的字段名集合
+
+• public_view(table, row) 函数：按白名单过滤单行 dict，未知表名打 warning 日志并原样返回（不阻断请求）
+
+• public_view_list(table, rows) 函数：批量过滤
+
+• 白名单需覆盖前端实际使用的所有字段（参考前端代码中的字段引用）
+
+• 明确排除的字段：real_path、cache_dir、storage_key、sha256（去重键）、ref_count 等内部字段
+
+• 如果项目已有统一响应构造器，在其中对接 public_view，使过滤自动生效
+
+验收标准
+
+• 新建 bookmanager/api/public_view.py 并实现白名单逻辑
+
+• 所有 /api/ 路由返回的数据经过过滤
+
+• 响应 JSON 中不包含 real_path、cache_dir、storage_key 等内部字段
+
+• 未知表名不阻断请求，仅打 warning 日志
+
+• 现有前端功能不受影响
+
+不做
+
+• 不修改数据库 schema
+
+• 不改变统一响应包格式（ok / level / error_type / msg / data / stats）
+
+• 不新增 API 端点
+
+Task 4 (辅助): Blob 引用解析收拢
+
+背景
+
+文档二进制路径解析散落在多处 handler 中。未来 NAS 模式下，本地路径解析需替换为远程对象引用。
+
+目标
+
+将"document_id → 实际 Blob 路径"的解析逻辑收拢到单一函数，为未来切换存储后端做准备。
+
+涉及文件
+
+• bookmanager/storage/blob_resolver.py — 新建
+
+• 现有文件服务 handler — 逐步迁移为调用 resolve_blob_ref()
+
+实现要点
+
+• 新建 resolve_blob_ref(document_id, scope=None) 函数
+
+• 内部封装：document_id → 查数据库 → sha256 → file_storage 表 → 本地路径
+
+• scope 参数预留，当前忽略
+
+• 逐步将现有 handler 中的直接路径拼接替换为调用此函数
+
+• 每改一处确认功能正常后再改下一处
+
+验收标准
+
+• 新建 blob_resolver.py
+
+• 至少 1 个现有文件服务 handler 改为调用 resolve_blob_ref()
+
+• 文件预览/下载功能正常
+
+Task 5 (辅助): 启动自检加 Capabilities 声明
+
+背景
+
+启动自检已有磁盘/权限/DB 检查。加一项能力声明，让前端和未来的 NAS 客户端能探测当前实例支持什么模式。
+
+涉及文件
+
+• bookmanager/startup.py 或等效自检模块 — 修改 stdout ready JSON
+
+• electron/main.mjs — 解析并保存 capabilities 到 store
+
+实现要点
+
+• 在现有 stdout ready JSON 中追加 capabilities 对象，包含字段：mode（当前为 "local"）、content_addressing（true）、multi_principal（false）、blob_storage（"local"）、api_version（"1.0"）
+
+• 主进程解析 ready JSON 时读取 capabilities 并存入 electron-store
+
+• 现有启动流程不受影响
+
+验收标准
+
+• stdout ready JSON 包含 capabilities 对象
+
+• 主进程将其存入 electron-store
+
+• 现有启动流程不受影响
+
+不做清单（明确排除）
+
+排除项 原因
+
+加 user_id 列到现有表 等 NAS 方案确定后一次加对，现在加 DEFAULT 1 是假前瞻性
+
+登录/注册 UI 无 NAS 无需求，加了碍事
+
+切换 Postgres SQLite 单机够用，迁移成本远大于收益
+
+前端直连 Blob URL 破坏主进程代理架构，安全退步
+
+导出/导入 UI 入口 项目说明明确"本次不新增"
+
+修改渲染进程网络代码 继续走 IPC，零改动
+
+文件变更汇总
+
+文件 操作 说明
+
+electron/main.mjs 修改 加 getDeviceId()、resolveBackendBase()、capabilities 解析
+
+bookmanager/api/public_view.py 新建 响应过滤白名单
+
+bookmanager/storage/blob_resolver.py 新建 Blob 路径解析收拢
+
+bookmanager/startup.py 修改 ready JSON 加 capabilities
+
+tests/test_public_view.py 新建 白名单过滤测试
+
+tests/test_blob_resolver.py 新建 路径解析测试
+
+完成定义 (Definition of Done)
+
+• Task 1/2/3 全部完成且验收通过
+
+• Task 4/5 至少完成骨架
+
+• 所有现有测试通过
+
+• 新增测试覆盖 public_view() 白名单逻辑
+
+• 单机模式下用户无感知
