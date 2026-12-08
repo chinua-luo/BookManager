@@ -25,9 +25,17 @@ async function fixture(t) {
   return dir
 }
 test('normalizes untrusted or old preferences to safe defaults', () => {
-  assert.deepEqual(normalizeAppearance({ theme: 'bogus', font: { kind: 'imported', id: '../file' } }), { theme: 'default', font: { kind: 'default' } })
-  assert.deepEqual(normalizeAppearance({ theme: 'dark', font: { kind: 'system', name: 'Arial' } }), { theme: 'dark', font: { kind: 'system', name: 'Arial' } })
+  assert.deepEqual(normalizeAppearance({ theme: 'bogus', font: { kind: 'imported', id: '../file' } }), { theme: 'default', font: { kind: 'default' }, fontEnglish: { kind: 'default' } })
+  assert.deepEqual(normalizeAppearance({ theme: 'dark', font: { kind: 'system', name: 'Arial' } }), { theme: 'dark', font: { kind: 'system', name: 'Arial' }, fontEnglish: { kind: 'system', name: 'Arial' } })
 })
+test('preserves independent choices and migrates old single font', () => {
+  const old = { theme: 'warm', font: { kind: 'system', name: 'Old' } }
+  assert.deepEqual(normalizeAppearance(old).fontEnglish, old.font)
+  const choices = normalizeAppearance({ ...old, fontEnglish: { kind: 'system', name: 'Latin' } })
+  assert.equal(choices.font.name, 'Old'); assert.equal(choices.fontEnglish.name, 'Latin')
+  assert.equal(normalizeAppearance({ ...old, fontEnglish: { kind: 'imported', id: '../bad' } }).fontEnglish.kind, 'default')
+})
+
 test('rejects malformed and truncated SFNT structures', () => {
   assert.equal(validateFont(font()), true)
   assert.throws(() => validateFont(Buffer.from('not a font')))
@@ -43,10 +51,11 @@ test('imports isolated copy, persists selection, rejects traversal, and removes 
   assert.deepEqual(await store.list(), [entry]); assert.deepEqual(await store.bytes(entry.id), original)
   await store.save({ theme: 'green', font: { kind: 'imported', id: entry.id } })
   const reopened = createAppearanceStore(path.join(dir, 'user'))
-  assert.deepEqual(await reopened.load(), { theme: 'green', font: { kind: 'imported', id: entry.id } })
+  assert.deepEqual(await reopened.load(), { theme: 'green', font: { kind: 'imported', id: entry.id }, fontEnglish: { kind: 'imported', id: entry.id } })
   await assert.rejects(reopened.bytes('../book.ttf')); await assert.rejects(reopened.remove('../book.ttf'))
+  await reopened.save({ theme: 'green', font: { kind: 'system', name: 'Chinese' }, fontEnglish: { kind: 'imported', id: entry.id } })
   await reopened.remove(entry.id)
-  assert.deepEqual(await reopened.load(), { theme: 'green', font: { kind: 'default' } })
+  assert.deepEqual(await reopened.load(), { theme: 'green', font: { kind: 'system', name: 'Chinese' }, fontEnglish: { kind: 'default' } })
   assert.deepEqual(await reopened.list(), []); assert.deepEqual(await fs.readFile(source), original)
 })
 test('rejects symlinks, oversized, special, corrupt and wrong extension', async t => {
@@ -71,6 +80,6 @@ test('corrupt settings and missing imported fonts never prevent load', async t =
   const dir = await fixture(t), store = createAppearanceStore(dir)
   await store.save({ theme: 'dark' })
   await fs.writeFile(path.join(dir, 'appearance', 'settings.json'), '{')
-  assert.deepEqual(await store.load(), { theme: 'default', font: { kind: 'default' } })
+  assert.deepEqual(await store.load(), { theme: 'default', font: { kind: 'default' }, fontEnglish: { kind: 'default' } })
   await assert.rejects(store.bytes('a'.repeat(32)))
 })

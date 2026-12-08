@@ -5,13 +5,17 @@ import { randomBytes } from 'node:crypto'
 export const MAX_FONT_BYTES = 20 * 1024 * 1024
 const idPattern = /^[a-f0-9]{32}$/
 const themes = new Set(['default', 'warm', 'green', 'yellow', 'paper', 'gray', 'dark'])
+function normalizeFont(font) {
+  return font?.kind === 'imported' && typeof font.id === 'string' && idPattern.test(font.id) ? { kind: 'imported', id: font.id }
+    : font?.kind === 'system' && typeof font.name === 'string' && font.name.length > 0 && font.name.length <= 256 ? { kind: 'system', name: font.name }
+      : { kind: 'default' }
+}
 export function normalizeAppearance(value) {
-  const font = value?.font
+  const font = normalizeFont(value?.font)
   return {
     theme: themes.has(value?.theme) ? value.theme : 'default',
-    font: font?.kind === 'imported' && typeof font.id === 'string' && idPattern.test(font.id) ? { kind: 'imported', id: font.id }
-      : font?.kind === 'system' && typeof font.name === 'string' && font.name.length > 0 && font.name.length <= 256 ? { kind: 'system', name: font.name }
-        : { kind: 'default' }
+    font,
+    fontEnglish: value && Object.hasOwn(value, 'fontEnglish') ? normalizeFont(value.fontEnglish) : { ...font }
   }
 }
 
@@ -128,7 +132,9 @@ export function createAppearanceStore(userData) {
     if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('字体标识无效')
     if (!(await list()).some(item => item.id === id)) throw new Error('字体不可用')
     const current = await load()
-    if (current.font.kind === 'imported' && current.font.id === id) await save({ ...current, font: { kind: 'default' } })
+    const font = current.font.kind === 'imported' && current.font.id === id ? { kind: 'default' } : current.font
+    const fontEnglish = current.fontEnglish.kind === 'imported' && current.fontEnglish.id === id ? { kind: 'default' } : current.fontEnglish
+    if (font !== current.font || fontEnglish !== current.fontEnglish) await save({ ...current, font, fontEnglish })
     await fs.unlink(path.join(fonts, id + '.json'))
     await fs.unlink(path.join(fonts, id + '.font'))
   }

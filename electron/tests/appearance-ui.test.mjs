@@ -33,7 +33,7 @@ function setup(initial = { theme: 'default', font: { kind: 'default' } }) {
     appearanceImport: async () => null,
     systemFonts: async () => ['Arial']
   }
-  globalThis.FontFace = class { async load() {} }
+  globalThis.FontFace = class { constructor(family, source, descriptors) { this.family = family; this.source = source; this.descriptors = descriptors } async load() {} }
   const ui = createAppearance({ api, modal: (_title, node, options) => { content = node; dismiss = options.onDismiss }, ask: async () => true, report: error => errors.push(error) })
   const find = text => content.all().find(n => n.tag === 'button' && n.textContent === text)
   return { ui, root, api, saved, errors, find, registered, removed, close: () => dismiss(), get content() { return content } }
@@ -54,10 +54,25 @@ test('font layout has separate preview and unboxed scrollable choices', async ()
   const layout = all.find(n => n.className === 'appearance-font-layout')
   assert.equal(layout.children[0].className, 'appearance-font-main')
   assert.equal(layout.children[1].className, 'appearance-font-preview')
-  assert.ok(layout.children[1].all().some(n => n.textContent === '书籍与文字 ABC abc 123'))
+  for (const text of ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789']) assert.ok(layout.children[1].all().some(n => n.textContent === text))
+  assert.ok(layout.children[1].all().some(n => n.textContent.includes('书') && n.textContent.includes('字') && n.textContent.length > 500))
   assert.equal(h.find('原始字体（当前）').className, 'appearance-font-choice')
   await click(h.find('系统'))
   assert.equal(h.find('Arial').className, 'appearance-font-choice')
+})
+
+test('Chinese and English selections coexist with separate unicode ranges', async () => {
+  const h = setup(); await h.ui.open(); await click(h.find('字体'))
+  await click(h.find('示例.ttf'))
+  await click(h.find('英文字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  assert.equal(h.saved.at(-1).font.kind, 'imported')
+  assert.deepEqual(h.saved.at(-1).fontEnglish, { kind: 'system', name: 'Arial' })
+  const faces = [...h.registered]
+  assert.ok(faces.some(face => face.family.includes('Importedzh') && face.descriptors.unicodeRange.includes('U+3400-9FFF')))
+  assert.ok(faces.some(face => face.family.includes('Systemen') && face.descriptors.unicodeRange.includes('U+0000-024F')))
+  await click(h.find('恢复原始字体'))
+  assert.equal(h.saved.at(-1).font.kind, 'imported')
+  assert.equal(h.saved.at(-1).fontEnglish.kind, 'default')
 })
 
 test('font search, system selection, imported deletion and reset', async () => {
@@ -72,7 +87,7 @@ test('font search, system selection, imported deletion and reset', async () => {
   assert.equal(h.saved.at(-1).font.kind, 'imported')
   await click(h.find('删除')); assert.equal(h.api.removed, 'a'.repeat(32))
   assert.equal(h.root.style.values['--appearance-font'], undefined)
-  assert.equal(h.registered.size, 0); assert.equal(h.removed.length, 1)
+  assert.equal(h.registered.size, 0); assert.ok(h.removed.length >= 1)
   assert.deepEqual(h.errors, [])
 })
 test('failed write rolls back while a later independent change succeeds', async () => {
@@ -88,7 +103,7 @@ test('failed write rolls back while a later independent change succeeds', async 
   await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial'))
   rejectFirst(new Error('disk full')); await settle(); await settle()
   assert.equal(h.root.dataset.theme, undefined)
-  assert.deepEqual(writes.at(-1), { theme: 'default', font: { kind: 'system', name: 'Arial' } })
+  assert.deepEqual(writes.at(-1), { theme: 'default', font: { kind: 'system', name: 'Arial' }, fontEnglish: { kind: 'default' } })
   assert.match(h.root.style.values['--appearance-font'], /Arial/)
   assert.equal(h.errors.length, 1)
 })

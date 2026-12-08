@@ -1,60 +1,81 @@
+import { UI_HAN_CHARACTERS } from './appearance-characters.js'
+
 const themes = [['default', '默认'], ['warm', '暖米'], ['green', '淡绿'], ['yellow', '淡黄'], ['paper', '纸白'], ['gray', '淡灰'], ['dark', '深色']]
-const fallback = { theme: 'default', font: { kind: 'default' } }
+const fallback = { theme: 'default', font: { kind: 'default' }, fontEnglish: { kind: 'default' } }
 const familyCSS = name => JSON.stringify(name) + ', "Segoe UI", Arial, sans-serif'
 
 export function createAppearance({ api, modal, ask, report }) {
   let state = structuredClone(fallback), committed = structuredClone(fallback), ready
   let saveQueue = Promise.resolve(), generation = 0, unavailable = false
-  let selectedId = null, previewId = null, previewGeneration = 0, fontLoadQueue = Promise.resolve()
+  let selectedKeys = new Set(), previewId = null, previewGeneration = 0, fontLoadQueue = Promise.resolve()
   const pendingChanges = []
   const faces = new Map()
   const root = document.documentElement
   function releaseUnused() {
     for (const [id, entry] of faces) {
-      if (id === selectedId || id === previewId) continue
+      if (selectedKeys.has(id) || id === previewId) continue
       entry.cancelled = true
       if (entry.face) document.fonts.delete(entry.face)
       faces.delete(id)
     }
   }
-  function setPreview(id) { previewGeneration++; previewId = id; releaseUnused(); return previewGeneration }
-  async function importedFamily(id) {
-    if (faces.has(id)) return faces.get(id).promise
+  function setPreview(id) { previewGeneration++; previewId = id ? 'preview:' + id : null; releaseUnused(); return previewGeneration }
+  async function importedFamily(id, scope = 'preview') {
+    const key = scope + ':' + id
+    if (faces.has(key)) return faces.get(key).promise
     const entry = { cancelled: false, face: null, promise: null }
     entry.promise = fontLoadQueue.catch(() => {}).then(async () => {
       if (entry.cancelled) return null
       const bytes = await api.appearanceBytes(id)
       if (entry.cancelled) return null
       const array = new Uint8Array(bytes)
-      const family = 'BookManagerImported' + id
-      const face = new FontFace(family, array.buffer)
+      const family = 'BookManagerImported' + scope + id
+      const unicodeRange = scope === 'en' ? 'U+0000-024F, U+1E00-1EFF' : scope === 'zh' ? 'U+2E80-2FFF, U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+20000-323AF' : 'U+0-10FFFF'
+      const face = new FontFace(family, array.buffer, { unicodeRange })
       await face.load()
       if (entry.cancelled) return null
       document.fonts.add(face)
       entry.face = face
       return family
-    }).catch(error => { if (faces.get(id) === entry) faces.delete(id); if (entry.cancelled) return null; throw error })
+    }).catch(error => { if (faces.get(key) === entry) faces.delete(key); if (entry.cancelled) return null; throw error })
     fontLoadQueue = entry.promise
-    faces.set(id, entry)
+    faces.set(key, entry)
+    return entry.promise
+  }
+  let systemSerial = 0
+  async function systemFamily(name, scope) {
+    const key = scope + ':system:' + name
+    if (faces.has(key)) return faces.get(key).promise
+    const entry = { cancelled: false, face: null, promise: null }
+    entry.promise = fontLoadQueue.catch(() => {}).then(async () => {
+      if (entry.cancelled) return null
+      if (!(await api.systemFonts(false)).includes(name)) { if (faces.get(key) === entry) faces.delete(key); return null }
+      const family = 'BookManagerSystem' + scope + (++systemSerial)
+      const unicodeRange = scope === 'en' ? 'U+0000-024F, U+1E00-1EFF' : 'U+2E80-2FFF, U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+20000-323AF'
+      const face = new FontFace(family, 'local(' + JSON.stringify(name) + ')', { unicodeRange })
+      await face.load()
+      if (entry.cancelled) return null
+      document.fonts.add(face); entry.face = face
+      return family
+    }).catch(error => { if (faces.get(key) === entry) faces.delete(key); if (entry.cancelled) return null; throw error })
+    fontLoadQueue = entry.promise; faces.set(key, entry)
     return entry.promise
   }
   async function apply() {
     const current = ++generation, desired = state
     if (desired.theme === 'default') delete root.dataset.theme
     else root.dataset.theme = desired.theme
-    selectedId = desired.font.kind === 'imported' ? desired.font.id : null
+    const choices = [['zh', desired.font], ['en', desired.fontEnglish || desired.font]]
+    selectedKeys = new Set(choices.flatMap(([scope, font]) => font.kind === 'imported' ? [scope + ':' + font.id] : font.kind === 'system' ? [scope + ':system:' + font.name] : []))
     releaseUnused()
-    let family = null
-    try {
-      if (selectedId) family = await importedFamily(selectedId)
-      if (desired.font.kind === 'system') {
-        const names = await api.systemFonts(false)
-        if (names.includes(desired.font.name)) family = desired.font.name
-      }
-    } catch { /* Missing or corrupt fonts fall back without blocking the library. */ }
+    const families = await Promise.all(choices.map(async ([scope, font]) => {
+      try { return font.kind === 'imported' ? await importedFamily(font.id, scope) : font.kind === 'system' ? await systemFamily(font.name, scope) : null }
+      catch { return null }
+    }))
     if (current !== generation) return
-    unavailable = desired.font.kind !== 'default' && !family
-    if (family) root.style.setProperty('--appearance-font', familyCSS(family))
+    unavailable = choices.some(([, font], index) => font.kind !== 'default' && !families[index])
+    const available = families.filter(Boolean)
+    if (available.length) root.style.setProperty('--appearance-font', available.map(JSON.stringify).join(', ') + ', "Segoe UI", Arial, sans-serif')
     else root.style.removeProperty('--appearance-font')
   }
   function refreshState() {
@@ -78,7 +99,7 @@ export function createAppearance({ api, modal, ask, report }) {
     await operation
   }
   function start() {
-    if (!ready) ready = api.appearanceLoad().then(value => { committed = value || structuredClone(fallback); return refreshState() }).catch(() => { committed = structuredClone(fallback); return refreshState() })
+    if (!ready) ready = api.appearanceLoad().then(value => { committed = value ? { ...value, fontEnglish: value.fontEnglish || { ...value.font } } : structuredClone(fallback); return refreshState() }).catch(() => { committed = structuredClone(fallback); return refreshState() })
     return ready
   }
   function node(tag, className, text) {
@@ -95,7 +116,7 @@ export function createAppearance({ api, modal, ask, report }) {
   }
   async function open() {
     await start()
-    let tab = 'theme', group = 'library', query = '', imported = [], system = []
+    let tab = 'theme', group = 'library', language = 'zh', query = '', imported = [], system = []
     const content = node('div', 'appearance-settings')
     const tabs = node('div', 'appearance-tabs')
     const panel = node('div', 'appearance-panel')
@@ -126,9 +147,15 @@ export function createAppearance({ api, modal, ask, report }) {
         disabled.disabled = true
         panel.append(grid, preview, reset, pdf, disabled); return
       }
-      const groups = node('div', 'appearance-tabs')
+      const languages = node('div', 'appearance-tabs appearance-language-tabs')
+      for (const [id, label] of [['zh', '中文字体'], ['en', '英文字体']]) {
+        const control = button(label, async () => { language = id; await render(); panel.querySelector('.appearance-language-tabs [aria-pressed=\"true\"]')?.focus() })
+        control.setAttribute('aria-pressed', String(language === id)); languages.append(control)
+      }
+      const fontKey = language === 'zh' ? 'font' : 'fontEnglish'
+      const groups = node('div', 'appearance-tabs appearance-font-groups')
       for (const [id, label] of [['library', '默认（我的字体库）'], ['system', '系统']]) {
-        const control = button(label, async () => { group = id; query = ''; await render(); panel.querySelector('.appearance-tabs [aria-pressed="true"]')?.focus() })
+        const control = button(label, async () => { group = id; query = ''; await render(); panel.querySelector('.appearance-font-groups [aria-pressed="true"]')?.focus() })
         control.setAttribute('aria-pressed', String(group === id)); groups.append(control)
       }
       const controls = node('div', 'appearance-row')
@@ -138,14 +165,15 @@ export function createAppearance({ api, modal, ask, report }) {
       else controls.append(button('刷新字体', async () => { system = await api.systemFonts(true); renderList() }))
       const list = node('div', 'appearance-list')
       list.setAttribute('aria-label', '字体列表')
-      const preview = node('p', 'appearance-example', '书籍与文字 ABC abc 123')
-      const reset = button('恢复原始字体', async () => { try { await persist({ font: { kind: 'default' } }) } finally { renderList() } })
+      const preview = node('div', 'appearance-example')
+      preview.append(node('p', '', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'), node('p', '', 'abcdefghijklmnopqrstuvwxyz'), node('p', '', '0123456789'), node('p', '', UI_HAN_CHARACTERS))
+      const reset = button('恢复原始字体', async () => { try { await persist({ [fontKey]: { kind: 'default' } }) } finally { renderList() } })
       const status = node('p', 'dialog-hint', unavailable ? '所选字体不可用，已使用原始字体。请选择其他字体或刷新系统列表。' : '')
       const layout = node('div', 'appearance-font-layout')
       const left = node('div', 'appearance-font-main')
       const right = node('div', 'appearance-font-preview')
       right.append(node('h3', '', '字体示例'), preview)
-      left.append(groups, controls, reset, status, list)
+      left.append(languages, groups, controls, reset, status, list)
       layout.append(left, right); panel.append(layout)
       imported = await api.appearanceList()
       if (group === 'system') system = await api.systemFonts(false)
@@ -157,12 +185,13 @@ export function createAppearance({ api, modal, ask, report }) {
         if (!matches.length) list.append(node('p', 'dialog-hint', group === 'system' && !system.length ? '系统字体不可用，请刷新或使用原始字体。' : '没有匹配的字体。'))
         for (const entry of matches) {
           const row = node('div', 'appearance-row')
-          const chosen = entry.original ? state.font.kind === 'default' : group === 'library' ? state.font.kind === 'imported' && state.font.id === entry.id : state.font.kind === 'system' && state.font.name === entry.name
+          const active = state[fontKey] || state.font
+          const chosen = entry.original ? active.kind === 'default' : group === 'library' ? active.kind === 'imported' && active.id === entry.id : active.kind === 'system' && active.name === entry.name
           const select = button(entry.name + (chosen ? '（当前）' : ''), async () => {
             preview.style.removeProperty('font-family')
             const font = entry.original ? { kind: 'default' } : group === 'library' ? { kind: 'imported', id: entry.id } : { kind: 'system', name: entry.name }
             if (font.kind === 'imported') { const token = setPreview(font.id); const family = await importedFamily(font.id); if (!family || token !== previewGeneration) return }
-            try { await persist({ font }) } finally { renderList(); list.querySelector('[aria-pressed="true"]')?.focus() }
+            try { await persist({ [fontKey]: font }) } finally { renderList(); list.querySelector('[aria-pressed="true"]')?.focus() }
           })
           select.className = 'appearance-font-choice'
           select.setAttribute('aria-pressed', String(chosen))
@@ -174,8 +203,9 @@ export function createAppearance({ api, modal, ask, report }) {
               if (!await ask('删除字体', '确定删除“' + entry.name + '”吗？删除当前字体将恢复原始字体。', true)) return
               await saveQueue.catch(() => {})
               await api.appearanceRemove(entry.id)
-              if (previewId === entry.id) setPreview(null)
-              if (committed.font.kind === 'imported' && committed.font.id === entry.id) { committed = { ...committed, font: { kind: 'default' } }; await refreshState() }
+              if (previewId === 'preview:' + entry.id) setPreview(null)
+              for (const key of ['font', 'fontEnglish']) { if (committed[key]?.kind === 'imported' && committed[key].id === entry.id) committed = { ...committed, [key]: { kind: 'default' } } }
+              await refreshState()
               releaseUnused()
               imported = await api.appearanceList(); preview.style.removeProperty('font-family'); renderList(); list.querySelector('button')?.focus()
             }))
