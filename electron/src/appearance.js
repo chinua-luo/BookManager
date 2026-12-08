@@ -138,10 +138,15 @@ export function createAppearance({ api, modal, ask, report }) {
       else controls.append(button('刷新字体', async () => { system = await api.systemFonts(true); renderList() }))
       const list = node('div', 'appearance-list')
       list.setAttribute('aria-label', '字体列表')
-      const preview = node('p', 'appearance-example', '字体示例：书籍与文字 ABC abc 123')
+      const preview = node('p', 'appearance-example', '书籍与文字 ABC abc 123')
       const reset = button('恢复原始字体', async () => { try { await persist({ font: { kind: 'default' } }) } finally { renderList() } })
       const status = node('p', 'dialog-hint', unavailable ? '所选字体不可用，已使用原始字体。请选择其他字体或刷新系统列表。' : '')
-      panel.append(groups, controls, preview, reset, status, list)
+      const layout = node('div', 'appearance-font-layout')
+      const left = node('div', 'appearance-font-main')
+      const right = node('div', 'appearance-font-preview')
+      right.append(node('h3', '', '字体示例'), preview)
+      left.append(groups, controls, reset, status, list)
+      layout.append(left, right); panel.append(layout)
       imported = await api.appearanceList()
       if (group === 'system') system = await api.systemFonts(false)
       function renderList() {
@@ -154,10 +159,12 @@ export function createAppearance({ api, modal, ask, report }) {
           const row = node('div', 'appearance-row')
           const chosen = entry.original ? state.font.kind === 'default' : group === 'library' ? state.font.kind === 'imported' && state.font.id === entry.id : state.font.kind === 'system' && state.font.name === entry.name
           const select = button(entry.name + (chosen ? '（当前）' : ''), async () => {
+            preview.style.removeProperty('font-family')
             const font = entry.original ? { kind: 'default' } : group === 'library' ? { kind: 'imported', id: entry.id } : { kind: 'system', name: entry.name }
             if (font.kind === 'imported') { const token = setPreview(font.id); const family = await importedFamily(font.id); if (!family || token !== previewGeneration) return }
             try { await persist({ font }) } finally { renderList(); list.querySelector('[aria-pressed="true"]')?.focus() }
           })
+          select.className = 'appearance-font-choice'
           select.setAttribute('aria-pressed', String(chosen))
           if (group === 'system') select.style.fontFamily = familyCSS(entry.name)
           row.append(select)

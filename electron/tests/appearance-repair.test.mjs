@@ -2,6 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
+test('folder labels inherit app font and appearance modal has stable scrollable layout', () => {
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
+  assert.match(css, /#folder-tree button \{[^}]*font-family: inherit;/)
+  assert.match(css, /\.content-row \{[^}]*font-family: inherit;/)
+  assert.match(css, /\.modal:has\(\.appearance-settings\) \{ height:min\(680px, 90vh\);/)
+  assert.match(css, /\.appearance-list \{[^}]*overflow-y:auto;/)
+})
+
 test('folder summary and empty search apply matching themed surface and foreground', () => {
   const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
   assert.ok(css.includes('.preview-surface:has(> .folder-summary), :root[data-theme] .search-results { background:var(--theme-surface); color:var(--theme-text); }'))

@@ -48,6 +48,18 @@ test('theme selection applies, persists, exposes unavailable PDF and retains foc
   await click(h.find('恢复默认主题')); assert.equal(h.root.dataset.theme, undefined)
   assert.deepEqual(h.errors, [])
 })
+test('font layout has separate preview and unboxed scrollable choices', async () => {
+  const h = setup(); await h.ui.open(); await click(h.find('字体'))
+  const all = h.content.all()
+  const layout = all.find(n => n.className === 'appearance-font-layout')
+  assert.equal(layout.children[0].className, 'appearance-font-main')
+  assert.equal(layout.children[1].className, 'appearance-font-preview')
+  assert.ok(layout.children[1].all().some(n => n.textContent === '书籍与文字 ABC abc 123'))
+  assert.equal(h.find('原始字体（当前）').className, 'appearance-font-choice')
+  await click(h.find('系统'))
+  assert.equal(h.find('Arial').className, 'appearance-font-choice')
+})
+
 test('font search, system selection, imported deletion and reset', async () => {
   const h = setup(); await h.ui.open(); await click(h.find('字体'))
   assert.ok(h.find('原始字体（当前）'))
