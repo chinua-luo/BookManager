@@ -10,6 +10,15 @@ test('folder labels inherit app font and appearance modal has stable scrollable 
   assert.match(css, /\.appearance-list \{[^}]*overflow-y:auto;/)
 })
 
+test('apply control occupies the same footer row as close', () => {
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const appearance = readFileSync(new URL('../src/appearance.js', import.meta.url), 'utf8')
+  assert.match(css, /\.modal-footer > \.appearance-apply \{ margin-right:auto; \}/)
+  assert.ok(main.includes('if (options.footerLeft) footer.append(options.footerLeft)'))
+  assert.ok(appearance.includes('footerLeft: applyButton'))
+})
+
 test('font search input and action share aligned themed control styles', () => {
   const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
   const source = readFileSync(new URL('../src/appearance.js', import.meta.url), 'utf8')

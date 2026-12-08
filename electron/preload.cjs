@@ -50,11 +50,13 @@ window.addEventListener('drop', event => {
 
 contextBridge.exposeInMainWorld('bookManager', {
   appearanceLoad: () => ipcRenderer.invoke('appearance:load'),
-  appearanceSave: value => ipcRenderer.invoke('appearance:save', value),
+  appearanceSave: (value, intent) => ipcRenderer.invoke('appearance:save', value, intent),
   appearanceList: () => ipcRenderer.invoke('appearance:list'),
   appearanceBytes: id => ipcRenderer.invoke('appearance:bytes', id),
   appearanceRemove: id => ipcRenderer.invoke('appearance:remove', id),
   appearanceImport: () => ipcRenderer.invoke('appearance:import'),
+  appearancePreview: (scope, kind, result) => ipcRenderer.invoke('appearance:preview', scope, kind, result),
+  appearanceApplyFailure: () => ipcRenderer.invoke('appearance:apply-failure'),
   systemFonts: refresh => ipcRenderer.invoke('appearance:system-fonts', refresh),
   systemFontLabels: refresh => ipcRenderer.invoke('appearance:system-font-labels', refresh),
   resolveSystemFont: family => ipcRenderer.invoke('appearance:resolve-system-font', family),

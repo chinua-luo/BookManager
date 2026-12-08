@@ -34,7 +34,7 @@ function setup(initial = { theme: 'default', font: { kind: 'default' } }) {
     systemFonts: async () => ['Arial']
   }
   globalThis.FontFace = class { constructor(family, source, descriptors) { this.family = family; this.source = source; this.descriptors = descriptors } async load() {} }
-  const ui = createAppearance({ api, modal: (_title, node, options) => { content = node; dismiss = options.onDismiss }, ask: async () => true, report: error => errors.push(error) })
+  const ui = createAppearance({ api, modal: (_title, node, options) => { content = node; if (options.footerLeft) node.append(options.footerLeft); dismiss = options.onDismiss }, ask: async () => true, report: error => errors.push(error) })
   const find = text => content.all().find(n => n.tag === 'button' && n.textContent === text)
   return { ui, root, api, saved, errors, find, registered, removed, close: () => dismiss(), get content() { return content } }
 }
@@ -49,7 +49,8 @@ test('theme selection applies, persists, exposes unavailable PDF and retains foc
   assert.deepEqual(h.errors, [])
 })
 test('font layout has separate preview and unboxed scrollable choices', async () => {
-  const h = setup(); await h.ui.open(); await click(h.find('字体'))
+  const h = setup(); await h.ui.open(); assert.equal(h.find('应用').hidden, true); await click(h.find('字体'))
+  assert.equal(h.find('应用').hidden, false); assert.ok(!h.find('应用').className.includes('primary'))
   const all = h.content.all()
   const layout = all.find(n => n.className === 'appearance-font-layout')
   assert.equal(layout.children[0].className, 'appearance-font-main')

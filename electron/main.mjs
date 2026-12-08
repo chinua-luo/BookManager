@@ -6,6 +6,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createAppearanceStore } from './appearance-store.mjs'
+import { createAppearanceOperations, fontImportMessage } from './appearance-operations.mjs'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -47,6 +48,7 @@ const primaryInstance = acquireSingleInstance(app, () => mainWindow)
 // bridgeUrl stays the source for page loading, navigation and document origins.
 const resolveApiBase = createApiBaseResolver(() => bridgeUrl)
 const appearanceStore = createAppearanceStore(app.getPath('userData'))
+const appearanceOperations = createAppearanceOperations({ store: appearanceStore, log: logOperation })
 const execFileAsync = promisify(execFile)
 let systemFontCache = null
 async function systemFonts(refresh = false) {
@@ -59,7 +61,7 @@ async function systemFonts(refresh = false) {
     if (!Array.isArray(names)) throw new Error('invalid font list')
     systemFontCache = [...new Set(names.filter(name => typeof name === 'string' && name.length > 0 && name.length <= 256))].sort((a, b) => a.localeCompare(b))
     return systemFontCache
-  } catch { return [] }
+  } catch (error) { await appearanceOperations.systemFailure('list', error); return [] }
 }
 let systemFontLabelsCache = null
 async function systemFontLabels(refresh = false) {
@@ -73,7 +75,7 @@ async function systemFontLabels(refresh = false) {
     if (!values || typeof values !== 'object' || Array.isArray(values)) return {}
     systemFontLabelsCache = Object.fromEntries(Object.entries(values).filter(([name, label]) => families.has(name) && typeof label === 'string' && label.length > 0 && label.length <= 256))
     return systemFontLabelsCache
-  } catch { return {} }
+  } catch (error) { await appearanceOperations.systemFailure('list', error); return {} }
 }
 async function resolveSystemFont(family) {
   if (typeof family !== 'string' || family.length > 256 || !(await systemFonts()).includes(family)) return []
@@ -82,27 +84,36 @@ async function resolveSystemFont(family) {
     const { stdout } = await execFileAsync(command.executable, [...command.prefix, '-m', 'bookmanager.system_fonts', '--resolve', family], { cwd: projectDir, timeout: 10000, maxBuffer: 32768 })
     const names = JSON.parse(stdout)
     return Array.isArray(names) ? [...new Set(names.filter(name => typeof name === 'string' && name.length > 0 && name.length <= 256))] : []
-  } catch { return [] }
+  } catch (error) { await appearanceOperations.systemFailure('resolve', error); return [] }
 }
 function trustedAppearance(event) {
   if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('外观设置不可用')
 }
 ipcMain.handle('appearance:load', event => { trustedAppearance(event); return appearanceStore.load() })
-ipcMain.handle('appearance:save', (event, value) => { trustedAppearance(event); return appearanceStore.save(value) })
+ipcMain.handle('appearance:save', (event, value, intent) => { trustedAppearance(event); return appearanceOperations.save(value, ['theme', 'font'].includes(intent) ? intent : undefined) })
 ipcMain.handle('appearance:list', event => { trustedAppearance(event); return appearanceStore.list() })
 ipcMain.handle('appearance:bytes', (event, id) => { trustedAppearance(event); return appearanceStore.bytes(id) })
-ipcMain.handle('appearance:remove', (event, id) => { trustedAppearance(event); return appearanceStore.remove(id) })
+ipcMain.handle('appearance:remove', (event, id) => { trustedAppearance(event); return appearanceOperations.remove(id) })
+ipcMain.handle('appearance:preview', (event, scope, kind, result) => { trustedAppearance(event); return appearanceOperations.preview(scope, kind, result) })
+ipcMain.handle('appearance:apply-failure', event => { trustedAppearance(event); return appearanceOperations.applyFailure() })
 ipcMain.handle('appearance:system-fonts', (event, refresh) => { trustedAppearance(event); return systemFonts(refresh === true) })
 ipcMain.handle('appearance:system-font-labels', (event, refresh) => { trustedAppearance(event); return systemFontLabels(refresh === true) })
 ipcMain.handle('appearance:resolve-system-font', (event, family) => { trustedAppearance(event); return resolveSystemFont(family) })
 ipcMain.handle('appearance:import', async event => {
   trustedAppearance(event)
   const revision = navigationGeneration
-  const selected = await dialog.showOpenDialog(mainWindow, { title: '导入字体', properties: ['openFile'], filters: [{ name: '字体', extensions: ['ttf', 'otf'] }] })
-  if (revision !== navigationGeneration) throw new Error('外观设置会话已结束')
-  trustedAppearance(event)
+  let selected
+  try {
+    selected = await dialog.showOpenDialog(mainWindow, { title: '导入字体', properties: ['openFile'], filters: [{ name: '字体', extensions: ['ttf', 'otf'] }] })
+    if (revision !== navigationGeneration) throw new Error('外观设置会话已结束')
+    trustedAppearance(event)
+  } catch (error) {
+    await appearanceOperations.importFailure(error)
+    throw businessError({ error_type: 'font_import_failed', msg: fontImportMessage(error) })
+  }
   if (selected.canceled || !selected.filePaths[0]) return null
-  return appearanceStore.importFile(selected.filePaths[0])
+  try { return await appearanceOperations.importFile(selected.filePaths[0]) }
+  catch (error) { throw businessError({ error_type: 'font_import_failed', msg: fontImportMessage(error) }) }
 })
 
 function pythonCommand() {

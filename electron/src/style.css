@@ -200,6 +200,7 @@ h2 { font-size: 13px; }
 .appearance-font-main .appearance-tabs { margin-bottom:0; }
 .appearance-font-main > .appearance-row { flex-wrap:wrap; }
 .appearance-font-main > .dialog-button { align-self:flex-start; }
+.modal-footer > .appearance-apply { margin-right:auto; }
 .appearance-font-main > .dialog-hint { margin:0; }
 .appearance-font-preview { padding:16px; border-left:1px solid var(--theme-border, #d9e0e3); overflow:auto; }
 .appearance-font-preview h3 { margin:0 0 16px; font-size:13px; }

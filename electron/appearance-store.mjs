@@ -2,7 +2,7 @@ import { promises as fs, constants } from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 
-export const MAX_FONT_BYTES = 20 * 1024 * 1024
+export const MAX_FONT_BYTES = 64 * 1024 * 1024
 const idPattern = /^[a-f0-9]{32}$/
 const themes = new Set(['default', 'warm', 'green', 'yellow', 'paper', 'gray', 'dark'])
 function normalizeFont(font) {
@@ -97,7 +97,9 @@ export function createAppearanceStore(userData) {
   async function importFile(source) {
     if (!/\.(ttf|otf)$/i.test(source)) throw new Error('请选择 TTF 或 OTF 字体')
     const before = await fs.lstat(source)
-    if (!before.isFile() || before.isSymbolicLink() || before.size > MAX_FONT_BYTES || before.size < 12) throw new Error('字体文件无效或过大')
+    if (!before.isFile() || before.isSymbolicLink()) throw new Error('字体文件无效')
+    if (before.size > MAX_FONT_BYTES) throw new Error('字体文件超过 64 MB')
+    if (before.size < 12) throw new Error('字体文件无效')
     const handle = await fs.open(source, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
     let data
     try {

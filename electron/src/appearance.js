@@ -93,7 +93,7 @@ export function createAppearance({ api, modal, ask, report }) {
     const operation = saveQueue.catch(() => {}).then(async () => {
       try {
         const next = { ...committed, ...change }
-        committed = await api.appearanceSave(next)
+        committed = await api.appearanceSave(next, Object.hasOwn(change, 'theme') ? 'theme' : 'font')
       } finally {
         pendingChanges.splice(pendingChanges.indexOf(change), 1)
         await refreshState()
@@ -127,7 +127,11 @@ export function createAppearance({ api, modal, ask, report }) {
     const tabs = node('div', 'appearance-tabs')
     const panel = node('div', 'appearance-panel')
     content.append(tabs, panel)
-    modal('主题', content, { wide: true, onDismiss: () => { closed = true; previewEpoch++; draftKeys.clear(); setPreview(null) }, buttons: [{ label: '关闭', action: close => close() }] })
+    let applyDraft = async () => {}
+    const applyButton = button('应用', async () => { applyButton.disabled = true; try { await applyDraft() } finally { applyButton.disabled = false } })
+    applyButton.className = 'dialog-button appearance-apply'
+    applyButton.hidden = true
+    modal('主题', content, { wide: true, footerLeft: applyButton, onDismiss: () => { closed = true; previewEpoch++; draftKeys.clear(); setPreview(null) }, buttons: [{ label: '关闭', action: close => close() }] })
     function renderTabs() {
       tabs.replaceChildren()
       for (const [id, label] of [['theme', '主题'], ['font', '字体']]) {
@@ -137,7 +141,7 @@ export function createAppearance({ api, modal, ask, report }) {
     }
     async function render() {
       setPreview(null)
-      renderTabs(); panel.replaceChildren()
+      renderTabs(); panel.replaceChildren(); applyButton.hidden = tab !== 'font'
       if (tab === 'theme') {
         const grid = node('div', 'appearance-grid')
         for (const [id, label] of themes) {
@@ -173,17 +177,14 @@ export function createAppearance({ api, modal, ask, report }) {
       list.setAttribute('aria-label', '字体列表')
       const preview = node('div', 'appearance-example')
       preview.append(node('p', '', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'), node('p', '', 'abcdefghijklmnopqrstuvwxyz'), node('p', '', '0123456789'), node('p', '', UI_HAN_CHARACTERS))
-      const reset = button('恢复原始字体', async () => { draft[fontKey] = { kind: 'default' }; await updatePreview(); renderList() })
-      const applyButton = button('应用', async () => {
-        applyButton.disabled = true
+      const reset = button('恢复原始字体', async () => { draft[fontKey] = { kind: 'default' }; if (await updatePreview()) void api.appearancePreview?.(fontKey === 'font' ? 'zh' : 'en', 'default', 'success').catch(() => {}); renderList() })
+      applyDraft = async () => {
+        const snapshot = structuredClone(draft)
         try {
-          const snapshot = structuredClone(draft)
           if (!await updatePreview('font') || !await updatePreview('fontEnglish') || closed || JSON.stringify(snapshot) !== JSON.stringify(draft)) return
-          await persist(snapshot); renderList()
-        }
-        finally { applyButton.disabled = false }
-      })
-      applyButton.className = 'dialog-button primary appearance-apply'
+        } catch (error) { void api.appearanceApplyFailure?.().catch(() => {}); throw error }
+        await persist(snapshot); renderList()
+      }
       const status = node('p', 'dialog-hint', '')
       async function updatePreview(requiredKey = null) {
         const epoch = ++previewEpoch
@@ -205,7 +206,7 @@ export function createAppearance({ api, modal, ask, report }) {
       const left = node('div', 'appearance-font-main')
       const right = node('div', 'appearance-font-preview')
       right.append(node('h3', '', '字体示例'), preview)
-      left.append(languages, groups, controls, reset, status, list, applyButton)
+      left.append(languages, groups, controls, reset, status, list)
       layout.append(left, right); panel.append(layout)
       imported = await api.appearanceList()
       if (group === 'system') { system = await api.systemFonts(false); localized = api.systemFontLabels ? await api.systemFontLabels(false) : {} }
@@ -225,8 +226,14 @@ export function createAppearance({ api, modal, ask, report }) {
             const previous = draft[fontKey]
             const choice = entry.original ? { kind: 'default' } : group === 'library' ? { kind: 'imported', id: entry.id } : { kind: 'system', name: entry.name }
             draft[fontKey] = choice
-            try { await updatePreview(fontKey) }
-            catch (error) { if (draft[fontKey] === choice) { draft[fontKey] = previous; await updatePreview() }; throw error }
+            try {
+              const shown = await updatePreview(fontKey)
+              if (shown) void api.appearancePreview?.(fontKey === 'font' ? 'zh' : 'en', choice.kind, 'success').catch(() => {})
+            } catch (error) {
+              void api.appearancePreview?.(fontKey === 'font' ? 'zh' : 'en', choice.kind, 'failure').catch(() => {})
+              if (draft[fontKey] === choice) { draft[fontKey] = previous; await updatePreview() }
+              throw error
+            }
             renderList(); list.querySelector('[aria-pressed="true"]')?.focus()
           })
           select.className = 'appearance-font-choice'

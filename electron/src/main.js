@@ -213,6 +213,7 @@ function modal(title, content, options = {}) {
   const header = document.createElement('header'); header.textContent = title
   const body = document.createElement('div'); body.className = 'modal-body'; body.append(content)
   const footer = document.createElement('footer'); footer.className = 'modal-footer'
+  if (options.footerLeft) footer.append(options.footerLeft)
   let release = () => {}
   const close = () => { if (!options.canDismiss || options.canDismiss()) release() }
   panel.setAttribute('role', options.level === 'error' || options.level === 'warning' ? 'alertdialog' : 'dialog')

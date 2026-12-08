@@ -36,6 +36,14 @@ test('preserves independent choices and migrates old single font', () => {
   assert.equal(normalizeAppearance({ ...old, fontEnglish: { kind: 'imported', id: '../bad' } }).fontEnglish.kind, 'default')
 })
 
+test('accepts valid TrueType files above the previous size limit', async t => {
+  const dir = await fixture(t), store = createAppearanceStore(path.join(dir, 'user'))
+  const large = path.join(dir, 'large-valid.ttf')
+  await fs.writeFile(large, Buffer.concat([font(), Buffer.alloc(21 * 1024 * 1024)]))
+  const entry = await store.importFile(large)
+  assert.ok((await store.bytes(entry.id)).length > 20 * 1024 * 1024)
+})
+
 test('rejects malformed and truncated SFNT structures', () => {
   assert.equal(validateFont(font()), true)
   assert.throws(() => validateFont(Buffer.from('not a font')))
