@@ -15,8 +15,9 @@ import { createDocumentProtocolHandler, DOCUMENT_SCHEME, documentUrl } from './d
 import { assertAllowedBridgeRequest } from './ipc-policy.mjs'
 import { acquireSingleInstance } from './single-instance.mjs'
 import { configureAcceptanceProfile } from './acceptance-profile.mjs'
+import { configureProjectUserData } from './user-data.mjs'
 import { checkFrontend, startupFailure } from './startup-checks.mjs'
-import { createMainLogger } from './diagnostics.mjs'
+import { createMainLogger, copyLegacyMainLogs } from './diagnostics.mjs'
 import { ensureInstanceIdentity } from './instance-identity.mjs'
 import { createApiBaseResolver } from './api-base.mjs'
 import { createMutationGate, createSensitiveActions, isTrustedSender } from './sensitive-actions.mjs'
@@ -33,17 +34,27 @@ protocol.registerSchemesAsPrivileged([
 
 const electronDir = path.dirname(fileURLToPath(import.meta.url))
 const projectDir = process.env.BOOKMANAGER_PROJECT_DIR || path.resolve(electronDir, '..')
-configureAcceptanceProfile(app, process.env, path.resolve(electronDir, '..'))
+const acceptanceProfile = configureAcceptanceProfile(app, process.env, path.resolve(electronDir, '..'))
 const staticDir = path.join(projectDir, 'electron', 'dist')
 const appIcon = path.join(projectDir, 'book.png')
 const token = randomBytes(32).toString('hex')
 let bridge = null
 let bridgeUrl = null
+let mainLogHome = null
 let mainWindow = null
 let navigationGeneration = 0
 let quitting = false
 const reportFatal = createFatalReporter((title, msg) => dialog.showErrorBox(title, msg))
 const primaryInstance = acquireSingleInstance(app, () => mainWindow)
+if (primaryInstance && !acceptanceProfile) {
+  try { configureProjectUserData(app, projectDir) }
+  catch (error) {
+    console.error('Application data migration failed:', error)
+    dialog.showErrorBox('应用数据迁移失败', '无法安全迁移应用数据，原数据未删除。请检查项目文件夹权限和磁盘空间后重试。')
+    app.exit(1)
+    throw error
+  }
+}
 // The backend publishes its dynamic loopback URL only through the ready event.
 // bridgeUrl stays the source for page loading, navigation and document origins.
 const resolveApiBase = createApiBaseResolver(() => bridgeUrl)
@@ -171,7 +182,7 @@ function startBridge() {
           if (event.event === 'ready') {
             clearTimeout(timer)
             bridgeUrl = `http://127.0.0.1:${event.port}`
-            resolve()
+            resolve(event.dataHome)
           }
         } catch {
           // The bridge reserves stdout for one-line JSON lifecycle events.
@@ -217,11 +228,13 @@ async function readJson(pathname) {
 }
 
 async function postJson(pathname, payload = {}) {
-  return responseJson(await bridgeFetch(pathname, {
+  const result = await responseJson(await bridgeFetch(pathname, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   }), pathname)
+  if (pathname === '/api/settings/data/migrate' && typeof result.dataHome === 'string' && path.isAbsolute(result.dataHome)) mainLogHome = result.dataHome
+  return result
 }
 
 async function logOperation(payload) {
@@ -498,7 +511,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     const diagnosticsHome = path.join(app.getPath('userData'), 'diagnostics')
     process.env.BOOKMANAGER_DIAGNOSTIC_HOME = diagnosticsHome
     const originalError = console.error.bind(console)
-    const persistError = createMainLogger(diagnosticsHome, { token })
+    const persistError = createMainLogger(() => mainLogHome || diagnosticsHome, { token })
     console.error = (...values) => { persistError(...values); originalError(...values) }
     process.on('uncaughtException', error => { console.error('Uncaught main-process error:', error); reportFatal('main', '程序异常', '程序发生严重错误，请保存可保存的内容并重启软件') })
     process.on('unhandledRejection', error => { console.error('Unhandled main-process rejection:', error); reportFatal('main', '程序异常', '程序发生严重错误，请保存可保存的内容并重启软件') })
@@ -508,7 +521,11 @@ if (primaryInstance) app.whenReady().then(async () => {
     await ensureInstanceIdentity(app.getPath('userData'))
     await checkFrontend(staticDir, path.join(projectDir, 'electron'))
     if (process.platform === 'darwin' && app.dock) app.dock.setIcon(appIcon)
-    await startBridge()
+    const readyDataHome = await startBridge()
+    if (typeof readyDataHome !== 'string' || !path.isAbsolute(readyDataHome)) throw new Error('Invalid backend data home')
+    mainLogHome = readyDataHome
+    try { copyLegacyMainLogs(diagnosticsHome, mainLogHome) }
+    catch (error) { console.error('Could not copy earlier main diagnostics:', error) }
     protocol.handle(DOCUMENT_SCHEME, createDocumentProtocolHandler(async (documentId, range) => {
       const upstream = await bridgeFetch(
         `/api/documents/${encodeURIComponent(documentId)}/content`,

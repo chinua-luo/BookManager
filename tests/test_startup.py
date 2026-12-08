@@ -128,6 +128,7 @@ class StartupTests(unittest.TestCase):
         try:
             event = json.loads(lines.get(timeout=15))
             self.assertEqual(event['event'], 'ready')
+            self.assertEqual(Path(event['dataHome']).resolve(), self.home.resolve())
             request = urllib.request.Request(f"http://127.0.0.1:{event['port']}/api/health", headers={'Authorization': 'Bearer ' + 'x' * 64})
             with urllib.request.urlopen(request, timeout=3) as response:
                 payload = json.load(response)

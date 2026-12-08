@@ -5,7 +5,7 @@ import path from 'node:path'
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, symlink } from 'node:fs/promises'
 import { checkFrontend, startupFailure } from '../startup-checks.mjs'
 import { frontendSourceDigest, writeFrontendManifest } from '../frontend-freshness.mjs'
-import { createMainLogger } from '../diagnostics.mjs'
+import { createMainLogger, copyLegacyMainLogs } from '../diagnostics.mjs'
 import { notificationFromError } from '../user-errors.mjs'
 
 async function fixture(t) {
@@ -146,6 +146,33 @@ test('main process diagnostics persist Error stacks and redact tokens', async t 
   const record = JSON.parse(await readFile(path.join(root, 'logs', name), 'utf8'))
   assert.match(record.detail, /Error:|at /)
   assert.doesNotMatch(record.detail, /bridge-secret|bearer-secret|url-secret/)
+})
+
+test('diagnostics follow the current library and retain old logs without overwrite', async t => {
+  const root = await fixture(t), legacy = path.join(root, 'legacy'), first = path.join(root, 'first'), second = path.join(root, 'second')
+  await mkdir(path.join(legacy, 'logs'), { recursive: true })
+  await writeFile(path.join(legacy, 'logs', 'electron-2026-01-01.jsonl'), 'legacy\n')
+  await mkdir(path.join(first, 'logs'), { recursive: true })
+  await writeFile(path.join(first, 'logs', 'electron-2026-01-01.jsonl'), 'existing\n')
+  copyLegacyMainLogs(legacy, first); copyLegacyMainLogs(legacy, first)
+  const imported = (await readdir(path.join(first, 'logs'))).filter(name => name.includes('.migrated-'))
+  assert.equal(imported.length, 1)
+  assert.equal(await readFile(path.join(first, 'logs', imported[0]), 'utf8'), 'legacy\n')
+  assert.equal(await readFile(path.join(first, 'logs', 'electron-2026-01-01.jsonl'), 'utf8'), 'existing\n')
+  let current = first; const log = createMainLogger(() => current)
+  log('first'); current = second; log('second')
+  assert.ok((await readdir(path.join(first, 'logs'))).some(name => name.startsWith('electron-')))
+  assert.ok((await readdir(path.join(second, 'logs'))).some(name => name.startsWith('electron-')))
+})
+
+test('library migration changes the main log destination', async () => {
+  const main = await readFile(new URL('../main.mjs', import.meta.url), 'utf8')
+  const source = main.slice(main.indexOf('async function postJson('), main.indexOf('async function logOperation('))
+  const create = new Function('path', 'bridgeFetch', 'responseJson', "let mainLogHome = '/old'; " + source + '; return { postJson, home: () => mainLogHome }')
+  let result = { dataHome: '/new' }
+  const h = create(path, async () => ({}), async () => result)
+  await h.postJson('/api/settings/data/migrate', {}); assert.equal(h.home(), '/new')
+  result = { dataHome: 'relative' }; await h.postJson('/api/settings/data/migrate', {}); assert.equal(h.home(), '/new')
 })
 
 test('main process logging failure falls back once without recursion or throwing', async t => {

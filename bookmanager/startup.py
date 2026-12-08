@@ -143,7 +143,7 @@ def main() -> None:
             server = BridgeServer(('127.0.0.1', args.port), home, token, Path(args.static_dir).expanduser())
             server.capabilities = capabilities
             record_event('startup.ready', data_home=home, capabilities=capabilities)
-            print(json.dumps({'event': 'ready', 'port': server.server_port}), flush=True)
+            print(json.dumps({'event': 'ready', 'port': server.server_port, 'dataHome': str(home)}), flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass
