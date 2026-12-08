@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('bookManager', {
   appearanceRemove: id => ipcRenderer.invoke('appearance:remove', id),
   appearanceImport: () => ipcRenderer.invoke('appearance:import'),
   systemFonts: refresh => ipcRenderer.invoke('appearance:system-fonts', refresh),
+  resolveSystemFont: family => ipcRenderer.invoke('appearance:resolve-system-font', family),
   preflightSelect: kind => ipcRenderer.invoke('preflight:select', kind),
   preflightDrop: batchId => ipcRenderer.invoke('preflight:drop', batchId),
   preflightProgress: jobId => ipcRenderer.invoke('preflight:progress', jobId),

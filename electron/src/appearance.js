@@ -6,7 +6,7 @@ const familyCSS = name => JSON.stringify(name) + ', "Segoe UI", Arial, sans-seri
 
 export function createAppearance({ api, modal, ask, report }) {
   let state = structuredClone(fallback), committed = structuredClone(fallback), ready
-  let saveQueue = Promise.resolve(), generation = 0, unavailable = false
+  let saveQueue = Promise.resolve(), generation = 0, unavailable = { zh: false, en: false }
   let selectedKeys = new Set(), previewId = null, previewGeneration = 0, fontLoadQueue = Promise.resolve()
   const pendingChanges = []
   const faces = new Map()
@@ -52,7 +52,11 @@ export function createAppearance({ api, modal, ask, report }) {
       if (!(await api.systemFonts(false)).includes(name)) { if (faces.get(key) === entry) faces.delete(key); return null }
       const family = 'BookManagerSystem' + scope + (++systemSerial)
       const unicodeRange = scope === 'en' ? 'U+0000-024F, U+1E00-1EFF' : 'U+2E80-2FFF, U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+20000-323AF'
-      const face = new FontFace(family, 'local(' + JSON.stringify(name) + ')', { unicodeRange })
+      const resolved = api.resolveSystemFont ? await api.resolveSystemFont(name) : []
+      if (entry.cancelled) return null
+      const candidates = [...new Set([...resolved, name].filter(value => typeof value === 'string' && value.length > 0 && value.length <= 256))]
+      const source = candidates.map(value => 'local(' + JSON.stringify(value) + ')').join(', ')
+      const face = new FontFace(family, source, { unicodeRange })
       await face.load()
       if (entry.cancelled) return null
       document.fonts.add(face); entry.face = face
@@ -73,7 +77,7 @@ export function createAppearance({ api, modal, ask, report }) {
       catch { return null }
     }))
     if (current !== generation) return
-    unavailable = choices.some(([, font], index) => font.kind !== 'default' && !families[index])
+    unavailable = Object.fromEntries(choices.map(([scope, font], index) => [scope, font.kind !== 'default' && !families[index]]))
     const available = families.filter(Boolean)
     if (available.length) root.style.setProperty('--appearance-font', available.map(JSON.stringify).join(', ') + ', "Segoe UI", Arial, sans-serif')
     else root.style.removeProperty('--appearance-font')
@@ -168,7 +172,7 @@ export function createAppearance({ api, modal, ask, report }) {
       const preview = node('div', 'appearance-example')
       preview.append(node('p', '', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'), node('p', '', 'abcdefghijklmnopqrstuvwxyz'), node('p', '', '0123456789'), node('p', '', UI_HAN_CHARACTERS))
       const reset = button('恢复原始字体', async () => { try { await persist({ [fontKey]: { kind: 'default' } }) } finally { renderList() } })
-      const status = node('p', 'dialog-hint', unavailable ? '所选字体不可用，已使用原始字体。请选择其他字体或刷新系统列表。' : '')
+      const status = node('p', 'dialog-hint', '')
       const layout = node('div', 'appearance-font-layout')
       const left = node('div', 'appearance-font-main')
       const right = node('div', 'appearance-font-preview')
@@ -178,7 +182,8 @@ export function createAppearance({ api, modal, ask, report }) {
       imported = await api.appearanceList()
       if (group === 'system') system = await api.systemFonts(false)
       function renderList() {
-        status.textContent = unavailable ? '所选字体不可用，已使用原始字体。请选择其他字体或刷新系统列表。' : ''
+        const missing = [['zh', '中文'], ['en', '英文']].filter(([scope]) => unavailable[scope]).map(([, label]) => label)
+        status.textContent = missing.length ? missing.join('、') + '字体不可用，已使用原始字体。请选择其他字体或刷新系统列表。' : ''
         list.replaceChildren()
         const entries = group === 'library' ? [{ name: '原始字体', original: true }, ...imported] : system.map(name => ({ name }))
         const matches = entries.filter(entry => entry.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
@@ -191,6 +196,10 @@ export function createAppearance({ api, modal, ask, report }) {
             preview.style.removeProperty('font-family')
             const font = entry.original ? { kind: 'default' } : group === 'library' ? { kind: 'imported', id: entry.id } : { kind: 'system', name: entry.name }
             if (font.kind === 'imported') { const token = setPreview(font.id); const family = await importedFamily(font.id); if (!family || token !== previewGeneration) return }
+            if (font.kind === 'system') {
+              try { if (!await systemFamily(font.name, language)) throw new Error('字体不可用') }
+              catch { releaseUnused(); throw new Error((language === 'zh' ? '中文' : '英文') + '字体无法加载，请选择其他字体或刷新系统列表。') }
+            }
             try { await persist({ [fontKey]: font }) } finally { renderList(); list.querySelector('[aria-pressed="true"]')?.focus() }
           })
           select.className = 'appearance-font-choice'

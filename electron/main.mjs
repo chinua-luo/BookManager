@@ -61,6 +61,15 @@ async function systemFonts(refresh = false) {
     return systemFontCache
   } catch { return [] }
 }
+async function resolveSystemFont(family) {
+  if (typeof family !== 'string' || family.length > 256 || !(await systemFonts()).includes(family)) return []
+  try {
+    const command = pythonCommand()
+    const { stdout } = await execFileAsync(command.executable, [...command.prefix, '-m', 'bookmanager.system_fonts', '--resolve', family], { cwd: projectDir, timeout: 10000, maxBuffer: 32768 })
+    const names = JSON.parse(stdout)
+    return Array.isArray(names) ? [...new Set(names.filter(name => typeof name === 'string' && name.length > 0 && name.length <= 256))] : []
+  } catch { return [] }
+}
 function trustedAppearance(event) {
   if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('外观设置不可用')
 }
@@ -70,6 +79,7 @@ ipcMain.handle('appearance:list', event => { trustedAppearance(event); return ap
 ipcMain.handle('appearance:bytes', (event, id) => { trustedAppearance(event); return appearanceStore.bytes(id) })
 ipcMain.handle('appearance:remove', (event, id) => { trustedAppearance(event); return appearanceStore.remove(id) })
 ipcMain.handle('appearance:system-fonts', (event, refresh) => { trustedAppearance(event); return systemFonts(refresh === true) })
+ipcMain.handle('appearance:resolve-system-font', (event, family) => { trustedAppearance(event); return resolveSystemFont(family) })
 ipcMain.handle('appearance:import', async event => {
   trustedAppearance(event)
   const revision = navigationGeneration

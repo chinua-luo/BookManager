@@ -75,6 +75,32 @@ test('Chinese and English selections coexist with separate unicode ranges', asyn
   assert.equal(h.saved.at(-1).fontEnglish.kind, 'default')
 })
 
+test('unavailable warning identifies the failed language', async () => {
+  const h = setup({ theme: 'default', font: { kind: 'default' }, fontEnglish: { kind: 'system', name: 'Missing Font' } })
+  await h.ui.open(); await click(h.find('字体'))
+  assert.ok(h.content.all().some(node => node.textContent.startsWith('英文字体不可用')))
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+})
+
+test('system font loads concrete face before family fallback', async () => {
+  const h = setup()
+  h.api.resolveSystemFont = async family => family === 'Arial' ? ['ArialMT', 'Arial Regular'] : []
+  await h.ui.open(); await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  const face = [...h.registered].find(item => item.family.includes('Systemzh'))
+  assert.ok(face)
+  assert.equal(face.source, 'local("ArialMT"), local("Arial Regular"), local("Arial")')
+  assert.equal(h.saved.at(-1).font.name, 'Arial')
+})
+
+test('failed system font selection preserves prior choice and reports language', async () => {
+  const h = setup()
+  globalThis.FontFace = class { async load() { throw new Error('not available') } }
+  await h.ui.open(); await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  assert.equal(h.saved.length, 0)
+  assert.match(h.errors[0].message, /中文字体无法加载/)
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+})
+
 test('font search, system selection, imported deletion and reset', async () => {
   const h = setup(); await h.ui.open(); await click(h.find('字体'))
   assert.ok(h.find('原始字体（当前）'))
