@@ -10,6 +10,15 @@ test('folder labels inherit app font and appearance modal has stable scrollable 
   assert.match(css, /\.appearance-list \{[^}]*overflow-y:auto;/)
 })
 
+test('font search input and action share aligned themed control styles', () => {
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../src/appearance.js', import.meta.url), 'utf8')
+  assert.match(source, /appearance-row appearance-font-controls/)
+  assert.match(css, /\.appearance-font-controls \{ align-items:stretch; \}/)
+  assert.match(css, /\.appearance-font-controls input\[type="search"\] \{[^}]*min-height:36px;[^}]*font:inherit;[^}]*line-height:1\.4;/)
+  assert.match(css, /\.appearance-settings \.appearance-font-controls button \{ min-height:36px; line-height:1\.4;/)
+})
+
 test('folder summary and empty search apply matching themed surface and foreground', () => {
   const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
   assert.ok(css.includes('.preview-surface:has(> .folder-summary), :root[data-theme] .search-results { background:var(--theme-surface); color:var(--theme-text); }'))

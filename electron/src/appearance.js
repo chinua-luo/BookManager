@@ -158,7 +158,7 @@ export function createAppearance({ api, modal, ask, report }) {
         const control = button(label, async () => { group = id; query = ''; await render(); panel.querySelector('.appearance-font-groups [aria-pressed="true"]')?.focus() })
         control.setAttribute('aria-pressed', String(group === id)); groups.append(control)
       }
-      const controls = node('div', 'appearance-row')
+      const controls = node('div', 'appearance-row appearance-font-controls')
       const search = node('input'); search.type = 'search'; search.placeholder = '搜索字体'; search.setAttribute('aria-label', '搜索字体'); search.value = query
       controls.append(search)
       if (group === 'library') controls.append(button('导入 TTF / OTF', async () => { const result = await api.appearanceImport(); if (result) { imported = await api.appearanceList(); renderList() } }))

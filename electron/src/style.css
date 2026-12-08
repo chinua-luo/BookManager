@@ -214,6 +214,9 @@ h2 { font-size: 13px; }
 :root .appearance-settings .appearance-list button.appearance-font-choice[aria-pressed="true"] { border:0; box-shadow:inset 3px 0 var(--theme-accent, #357391); }
 .appearance-row { display:flex; align-items:center; gap:8px; min-width:0; overflow-wrap:anywhere; }
 .appearance-row > :is(input, select) { min-width:0; }
+.appearance-font-controls { align-items:stretch; }
+.appearance-font-controls input[type="search"] { flex:1 1 120px; width:0; min-width:0; min-height:36px; margin:0; padding:6px 10px; border:1px solid var(--theme-border, #b9c4c9); border-radius:3px; color:var(--theme-text, #26353e); background:var(--theme-surface, #fff); font:inherit; line-height:1.4; }
+.appearance-settings .appearance-font-controls button { min-height:36px; line-height:1.4; white-space:nowrap; }
 .appearance-settings button { min-height:32px; padding:6px 10px; border:1px solid var(--theme-border, #b9c4c9); border-radius:3px; color:var(--theme-text, #26353e); background:var(--theme-surface, #fff); font:inherit; cursor:pointer; }
 .appearance-settings button:hover { background:var(--theme-hover, #e8f0f3); }
 :root .appearance-settings button[aria-pressed="true"] { border-color:var(--theme-accent, #357391); background:var(--theme-selected, #d9e9f0); color:var(--theme-text, #1e2932); box-shadow:inset 0 0 0 1px var(--theme-accent, #357391); }
