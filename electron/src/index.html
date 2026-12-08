@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="font-src 'self' data: blob:" />
     <title>BookManager</title>
   </head>
   <body>
@@ -16,7 +17,7 @@
           <button class="toolbar-button" data-action="save-text">保存改动</button>
           <button id="undo-button" class="toolbar-button" data-action="undo-library" disabled title="暂无可撤销的操作"><span>撤销</span><small id="undo-detail" aria-hidden="true"></small></button>
           <button class="toolbar-button" data-action="crawl">爬取系列</button>
-          <details><summary>设置</summary><div class="menu-popup"><button data-action="data-location">数据位置</button><button data-action="cache-settings">缓存管理</button></div></details>
+          <details><summary>设置</summary><div class="menu-popup"><button data-action="appearance">主题</button><button data-action="data-location">数据位置</button><button data-action="cache-settings">缓存管理</button></div></details>
           <details><summary>帮助</summary><div class="menu-popup"><button data-action="help">功能介绍</button><button data-action="shortcuts">快捷键</button></div></details>
         </nav>
         <span id="status" role="status" aria-live="polite">正在连接资料库…</span>

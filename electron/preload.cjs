@@ -49,6 +49,13 @@ window.addEventListener('drop', event => {
 }, true)
 
 contextBridge.exposeInMainWorld('bookManager', {
+  appearanceLoad: () => ipcRenderer.invoke('appearance:load'),
+  appearanceSave: value => ipcRenderer.invoke('appearance:save', value),
+  appearanceList: () => ipcRenderer.invoke('appearance:list'),
+  appearanceBytes: id => ipcRenderer.invoke('appearance:bytes', id),
+  appearanceRemove: id => ipcRenderer.invoke('appearance:remove', id),
+  appearanceImport: () => ipcRenderer.invoke('appearance:import'),
+  systemFonts: refresh => ipcRenderer.invoke('appearance:system-fonts', refresh),
   preflightSelect: kind => ipcRenderer.invoke('preflight:select', kind),
   preflightDrop: batchId => ipcRenderer.invoke('preflight:drop', batchId),
   preflightProgress: jobId => ipcRenderer.invoke('preflight:progress', jobId),

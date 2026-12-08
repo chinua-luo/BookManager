@@ -3,7 +3,9 @@ import { createBatchAction } from './batch-action.mjs'
 import { createDropImports } from './drop-import.mjs'
 import { createPreflightSessions } from './preflight-sessions.mjs'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } from 'electron'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { createAppearanceStore } from './appearance-store.mjs'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -44,6 +46,39 @@ const primaryInstance = acquireSingleInstance(app, () => mainWindow)
 // The backend publishes its dynamic loopback URL only through the ready event.
 // bridgeUrl stays the source for page loading, navigation and document origins.
 const resolveApiBase = createApiBaseResolver(() => bridgeUrl)
+const appearanceStore = createAppearanceStore(app.getPath('userData'))
+const execFileAsync = promisify(execFile)
+let systemFontCache = null
+async function systemFonts(refresh = false) {
+  if (systemFontCache && !refresh) return systemFontCache
+  if (process.platform !== 'darwin') return []
+  try {
+    const command = pythonCommand()
+    const { stdout } = await execFileAsync(command.executable, [...command.prefix, '-m', 'bookmanager.system_fonts'], { cwd: projectDir, timeout: 10000, maxBuffer: 1024 * 1024 })
+    const names = JSON.parse(stdout)
+    if (!Array.isArray(names)) throw new Error('invalid font list')
+    systemFontCache = [...new Set(names.filter(name => typeof name === 'string' && name.length > 0 && name.length <= 256))].sort((a, b) => a.localeCompare(b))
+    return systemFontCache
+  } catch { return [] }
+}
+function trustedAppearance(event) {
+  if (!isTrustedSender(event, mainWindow, bridgeUrl)) throw new Error('外观设置不可用')
+}
+ipcMain.handle('appearance:load', event => { trustedAppearance(event); return appearanceStore.load() })
+ipcMain.handle('appearance:save', (event, value) => { trustedAppearance(event); return appearanceStore.save(value) })
+ipcMain.handle('appearance:list', event => { trustedAppearance(event); return appearanceStore.list() })
+ipcMain.handle('appearance:bytes', (event, id) => { trustedAppearance(event); return appearanceStore.bytes(id) })
+ipcMain.handle('appearance:remove', (event, id) => { trustedAppearance(event); return appearanceStore.remove(id) })
+ipcMain.handle('appearance:system-fonts', (event, refresh) => { trustedAppearance(event); return systemFonts(refresh === true) })
+ipcMain.handle('appearance:import', async event => {
+  trustedAppearance(event)
+  const revision = navigationGeneration
+  const selected = await dialog.showOpenDialog(mainWindow, { title: '导入字体', properties: ['openFile'], filters: [{ name: '字体', extensions: ['ttf', 'otf'] }] })
+  if (revision !== navigationGeneration) throw new Error('外观设置会话已结束')
+  trustedAppearance(event)
+  if (selected.canceled || !selected.filePaths[0]) return null
+  return appearanceStore.importFile(selected.filePaths[0])
+})
 
 function pythonCommand() {
   if (process.env.BOOKMANAGER_PYTHON) {
@@ -252,6 +287,7 @@ function installApplicationMenu() {
     {
       label: '设置',
       submenu: [
+        { label: '主题', click: action('appearance') },
         { label: '数据位置', click: action('data-location') },
         { label: '缓存管理', click: action('cache-settings') }
       ]
