@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from bookmanager.system_fonts import font_families, resolve_font_family
+from bookmanager.system_fonts import font_families, resolve_font_family, localized_font_families
 
 
 class SystemFontTests(unittest.TestCase):
@@ -28,6 +28,17 @@ class SystemFontTests(unittest.TestCase):
                 checked += 1
         if not checked:
             self.skipTest('Kai font families are not installed')
+
+    def test_localized_names_are_bounded_to_known_families(self):
+        import sys
+        if sys.platform != 'darwin':
+            self.assertEqual(localized_font_families(), {})
+            return
+        labels = localized_font_families()
+        self.assertTrue(set(labels).issubset(set(font_families())))
+        self.assertTrue(all(isinstance(label, str) and 0 < len(label) <= 256 for label in labels.values()))
+        if labels.get('Kaiti SC'):
+            self.assertIn('楷', labels['Kaiti SC'])
 
     def test_macos_returns_sorted_unique_names(self):
         import sys

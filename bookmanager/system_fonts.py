@@ -42,6 +42,54 @@ def font_families():
         cf.CFRelease(names)
 
 
+def localized_font_families():
+    """Return Chinese family labels when CoreText supplies them, retaining stable IDs."""
+    if sys.platform != 'darwin':
+        return {}
+    cf = ctypes.CDLL(ctypes.util.find_library('CoreFoundation'))
+    ct = ctypes.CDLL(ctypes.util.find_library('CoreText'))
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    ct.CTFontCreateWithName.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_void_p]
+    ct.CTFontCreateWithName.restype = ctypes.c_void_p
+    ct.CTFontCopyFamilyName.argtypes = [ctypes.c_void_p]
+    ct.CTFontCopyFamilyName.restype = ctypes.c_void_p
+    ct.CTFontCopyLocalizedName.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    ct.CTFontCopyLocalizedName.restype = ctypes.c_void_p
+    key = ctypes.c_void_p.in_dll(ct, 'kCTFontFamilyNameKey')
+    def text(value):
+        if not value:
+            return ''
+        buffer = ctypes.create_string_buffer(4096)
+        return buffer.value.decode('utf-8') if cf.CFStringGetCString(value, buffer, len(buffer), 0x08000100) else ''
+    result = {}
+    for family in font_families():
+        raw = cf.CFStringCreateWithCString(None, family.encode('utf-8'), 0x08000100)
+        if not raw:
+            continue
+        font = actual = localized = None
+        lang = ctypes.c_void_p()
+        try:
+            font = ct.CTFontCreateWithName(raw, 12, None)
+            if not font:
+                continue
+            actual = ct.CTFontCopyFamilyName(font)
+            if text(actual).casefold() != family.casefold():
+                continue
+            localized = ct.CTFontCopyLocalizedName(font, key, ctypes.byref(lang))
+            label = text(localized)
+            if text(lang.value).lower().startswith('zh') and label and len(label) <= 256:
+                result[family] = label
+        finally:
+            for ref in (lang.value, localized, actual, font, raw):
+                if ref:
+                    cf.CFRelease(ref)
+    return result
+
+
 def resolve_font_family(family):
     """Resolve an enumerated family to concrete CoreText names without font paths."""
     if sys.platform != 'darwin' or not isinstance(family, str) or family not in font_families():
@@ -90,7 +138,7 @@ def resolve_font_family(family):
 
 if __name__ == '__main__':
     try:
-        result = resolve_font_family(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == '--resolve' else font_families()
+        result = resolve_font_family(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == '--resolve' else localized_font_families() if sys.argv[1:] == ['--localized'] else font_families()
         print(json.dumps(result, ensure_ascii=False))
     except Exception:
         print('[]')

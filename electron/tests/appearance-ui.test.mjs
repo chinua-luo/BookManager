@@ -56,7 +56,7 @@ test('font layout has separate preview and unboxed scrollable choices', async ()
   assert.equal(layout.children[1].className, 'appearance-font-preview')
   for (const text of ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789']) assert.ok(layout.children[1].all().some(n => n.textContent === text))
   assert.ok(layout.children[1].all().some(n => n.textContent.includes('书') && n.textContent.includes('字') && n.textContent.length > 500))
-  assert.equal(h.find('原始字体（当前）').className, 'appearance-font-choice')
+  assert.equal(h.find('原始字体（已选择）').className, 'appearance-font-choice')
   await click(h.find('系统'))
   assert.equal(h.find('Arial').className, 'appearance-font-choice')
 })
@@ -65,14 +65,41 @@ test('Chinese and English selections coexist with separate unicode ranges', asyn
   const h = setup(); await h.ui.open(); await click(h.find('字体'))
   await click(h.find('示例.ttf'))
   await click(h.find('英文字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  assert.equal(h.saved.length, 0)
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+  await click(h.find('应用'))
   assert.equal(h.saved.at(-1).font.kind, 'imported')
   assert.deepEqual(h.saved.at(-1).fontEnglish, { kind: 'system', name: 'Arial' })
   const faces = [...h.registered]
   assert.ok(faces.some(face => face.family.includes('Importedzh') && face.descriptors.unicodeRange.includes('U+3400-9FFF')))
   assert.ok(faces.some(face => face.family.includes('Systemen') && face.descriptors.unicodeRange.includes('U+0000-024F')))
   await click(h.find('恢复原始字体'))
+  await click(h.find('应用'))
   assert.equal(h.saved.at(-1).font.kind, 'imported')
   assert.equal(h.saved.at(-1).fontEnglish.kind, 'default')
+})
+
+test('preview changes only sample and closing discards uncommitted choices', async () => {
+  const h = setup(); await h.ui.open(); await click(h.find('字体')); await click(h.find('系统'))
+  await click(h.find('Arial'))
+  const preview = h.content.all().find(node => node.className === 'appearance-example')
+  assert.match(preview.style.fontFamily, /BookManagerSystemzh/)
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+  assert.equal(h.saved.length, 0)
+  h.close()
+  assert.equal(h.registered.size, 0)
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+  assert.equal(h.saved.length, 0)
+})
+
+test('failed font apply keeps global font and staged selection', async () => {
+  const h = setup(); h.api.appearanceSave = async () => { throw new Error('disk full') }
+  await h.ui.open(); await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  await click(h.find('应用'))
+  assert.equal(h.root.style.values['--appearance-font'], undefined)
+  assert.ok(h.find('Arial（已选择）'))
+  assert.equal(h.errors.length, 1)
+  h.close()
 })
 
 test('unavailable warning identifies the failed language', async () => {
@@ -82,6 +109,20 @@ test('unavailable warning identifies the failed language', async () => {
   assert.equal(h.root.style.values['--appearance-font'], undefined)
 })
 
+test('localized font names are searchable by Chinese or original ID', async () => {
+  const h = setup(); h.api.systemFonts = async () => ['Kaiti SC']
+  h.api.systemFontLabels = async () => ({ 'Kaiti SC': '楷体-简' })
+  await h.ui.open(); await click(h.find('字体')); await click(h.find('系统'))
+  assert.ok(h.find('楷体-简'))
+  const search = h.content.all().find(n => n.tag === 'input')
+  search.value = 'Kaiti'; search.listeners.input(); assert.ok(h.find('楷体-简'))
+  search.value = '楷体'; search.listeners.input(); assert.ok(h.find('楷体-简'))
+  await click(h.find('楷体-简'))
+  assert.equal(h.saved.length, 0)
+  await click(h.find('应用'))
+  assert.equal(h.saved.at(-1).font.name, 'Kaiti SC')
+})
+
 test('system font loads concrete face before family fallback', async () => {
   const h = setup()
   h.api.resolveSystemFont = async family => family === 'Arial' ? ['ArialMT', 'Arial Regular'] : []
@@ -89,6 +130,8 @@ test('system font loads concrete face before family fallback', async () => {
   const face = [...h.registered].find(item => item.family.includes('Systemzh'))
   assert.ok(face)
   assert.equal(face.source, 'local("ArialMT"), local("Arial Regular"), local("Arial")')
+  assert.equal(h.saved.length, 0)
+  await click(h.find('应用'))
   assert.equal(h.saved.at(-1).font.name, 'Arial')
 })
 
@@ -103,13 +146,13 @@ test('failed system font selection preserves prior choice and reports language',
 
 test('font search, system selection, imported deletion and reset', async () => {
   const h = setup(); await h.ui.open(); await click(h.find('字体'))
-  assert.ok(h.find('原始字体（当前）'))
+  assert.ok(h.find('原始字体（已选择）'))
   const search = h.content.all().find(n => n.tag === 'input'); search.value = '不存在'; search.listeners.input(); assert.equal(h.find('示例.ttf'), undefined)
   search.value = ''; search.listeners.input(); assert.ok(h.find('示例.ttf'))
   await click(h.find('系统')); assert.ok(h.find('Arial'))
-  await click(h.find('Arial')); assert.equal(h.saved.at(-1).font.name, 'Arial')
+  await click(h.find('Arial')); await click(h.find('应用')); assert.equal(h.saved.at(-1).font.name, 'Arial')
   assert.match(h.root.style.values['--appearance-font'], /Arial/)
-  await click(h.find('默认（我的字体库）')); await click(h.find('示例.ttf'))
+  await click(h.find('默认（我的字体库）')); await click(h.find('示例.ttf')); await click(h.find('应用'))
   assert.equal(h.saved.at(-1).font.kind, 'imported')
   await click(h.find('删除')); assert.equal(h.api.removed, 'a'.repeat(32))
   assert.equal(h.root.style.values['--appearance-font'], undefined)
@@ -126,7 +169,7 @@ test('failed write rolls back while a later independent change succeeds', async 
   await h.ui.open()
   await click(h.find('深色'))
   assert.equal(h.root.dataset.theme, 'dark')
-  await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial'))
+  await click(h.find('字体')); await click(h.find('系统')); await click(h.find('Arial')); await click(h.find('应用'))
   rejectFirst(new Error('disk full')); await settle(); await settle()
   assert.equal(h.root.dataset.theme, undefined)
   assert.deepEqual(writes.at(-1), { theme: 'default', font: { kind: 'system', name: 'Arial' }, fontEnglish: { kind: 'default' } })
@@ -155,10 +198,9 @@ test('preview ownership is bounded and deletion or dismissal releases FontFace',
   const a = 'a'.repeat(32), b = 'b'.repeat(32), c = 'c'.repeat(32)
   h.api.appearanceList = async () => [{ id: a, name: 'A' }, { id: b, name: 'B' }, { id: c, name: 'C' }]
   await h.ui.open(); await click(h.find('字体'))
-  const previewButtons = () => h.content.all().filter(n => n.tag === 'button' && n.textContent === '预览')
-  await click(previewButtons()[0]); assert.equal(h.registered.size, 1)
-  await click(previewButtons()[1]); assert.equal(h.registered.size, 1); assert.equal(h.removed.length, 1)
-  await click(previewButtons()[2]); assert.equal(h.registered.size, 1); assert.equal(h.removed.length, 2)
+  await click(h.find('A')); assert.equal(h.registered.size, 1)
+  await click(h.find('B')); assert.equal(h.registered.size, 1); assert.equal(h.removed.length, 1)
+  await click(h.find('C')); assert.equal(h.registered.size, 1); assert.equal(h.removed.length, 2)
   h.close(); assert.equal(h.registered.size, 0); assert.equal(h.removed.length, 3)
 })
 test('rapid previews serialize loads and discard superseded pending requests', async () => {
@@ -167,7 +209,7 @@ test('rapid previews serialize loads and discard superseded pending requests', a
   h.api.appearanceList = async () => ids.map((id, i) => ({ id, name: 'Font ' + i }))
   h.api.appearanceBytes = id => { calls.push(id); return calls.length === 1 ? new Promise(resolve => { release = resolve }) : Promise.resolve(new Uint8Array([1])) }
   await h.ui.open(); await click(h.find('字体'))
-  const previews = h.content.all().filter(n => n.tag === 'button' && n.textContent === '预览')
+  const previews = ['Font 0', 'Font 1', 'Font 2'].map(name => h.find(name))
   previews[0].listeners.click(); await settle(); previews[1].listeners.click(); previews[2].listeners.click(); await settle()
   assert.deepEqual(calls, [ids[0]])
   release(new Uint8Array([1])); await settle(); await settle()

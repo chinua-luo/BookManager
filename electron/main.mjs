@@ -61,6 +61,20 @@ async function systemFonts(refresh = false) {
     return systemFontCache
   } catch { return [] }
 }
+let systemFontLabelsCache = null
+async function systemFontLabels(refresh = false) {
+  if (systemFontLabelsCache && !refresh) return systemFontLabelsCache
+  if (process.platform !== 'darwin') return {}
+  try {
+    const families = new Set(await systemFonts(refresh))
+    const command = pythonCommand()
+    const { stdout } = await execFileAsync(command.executable, [...command.prefix, '-m', 'bookmanager.system_fonts', '--localized'], { cwd: projectDir, timeout: 10000, maxBuffer: 1024 * 1024 })
+    const values = JSON.parse(stdout)
+    if (!values || typeof values !== 'object' || Array.isArray(values)) return {}
+    systemFontLabelsCache = Object.fromEntries(Object.entries(values).filter(([name, label]) => families.has(name) && typeof label === 'string' && label.length > 0 && label.length <= 256))
+    return systemFontLabelsCache
+  } catch { return {} }
+}
 async function resolveSystemFont(family) {
   if (typeof family !== 'string' || family.length > 256 || !(await systemFonts()).includes(family)) return []
   try {
@@ -79,6 +93,7 @@ ipcMain.handle('appearance:list', event => { trustedAppearance(event); return ap
 ipcMain.handle('appearance:bytes', (event, id) => { trustedAppearance(event); return appearanceStore.bytes(id) })
 ipcMain.handle('appearance:remove', (event, id) => { trustedAppearance(event); return appearanceStore.remove(id) })
 ipcMain.handle('appearance:system-fonts', (event, refresh) => { trustedAppearance(event); return systemFonts(refresh === true) })
+ipcMain.handle('appearance:system-font-labels', (event, refresh) => { trustedAppearance(event); return systemFontLabels(refresh === true) })
 ipcMain.handle('appearance:resolve-system-font', (event, family) => { trustedAppearance(event); return resolveSystemFont(family) })
 ipcMain.handle('appearance:import', async event => {
   trustedAppearance(event)
